@@ -1,5 +1,4 @@
 //! Every action the IDE can take, the menus that list them and the keys that trigger them.
-use crate::ui::theme::ThemeName;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -10,7 +9,7 @@ pub enum Cmd {
     Run, Stop, UserScreen, GotoError,
     RunToCursor, StepInto, StepOver, StepOut, Pause, ToggleBreakpoint, ClearBreakpoints, AddWatch,
     Menu, NextPane, Zoom, ToggleWatches,
-    Theme(ThemeName),
+    PickTheme, OpenFiles, FindFile, Navigator,
     Keys, About,
 }
 
@@ -39,9 +38,12 @@ impl Cmd {
             (KeyModifiers::CONTROL, KeyCode::Char(c)) => match c {
                 'q' => Exit, 's' => Save, 'n' => New, 'o' => Open,
                 'z' => Undo, 'y' => Redo, 'x' => Cut, 'c' => Copy, 'v' => Paste, 'a' => SelectAll,
-                'f' => Find, 'l' => FindNext, 'r' => Replace, 'g' => GotoLine, 'e' => GotoError, 'w' => AddWatch,
+                'f' => Find, 'l' => FindNext, 'k' => Replace, 'r' | 'p' => FindFile, 't' => Navigator, 'g' => GotoLine, 'e' => GotoError, 'b' => OpenFiles, 'w' => AddWatch,
                 _ => return None,
             },
+            // Only some terminals can tell this from Ctrl+R; there, Cmd+Shift+R may arrive too.
+            (m, KeyCode::Char('r' | 'R')) if m.contains(KeyModifiers::CONTROL | KeyModifiers::SHIFT) => FindFile,
+            (_, KeyCode::Char('r' | 'R')) if k.modifiers.contains(KeyModifiers::SUPER) => FindFile,
             _ => return None,
         })
     }
@@ -69,6 +71,8 @@ pub const MENUS: &[Menu] = &[
     Menu { title: "File", items: &[
         item("&New", "Ctrl+N", Cmd::New),
         item("&Open...", "F3", Cmd::Open),
+        item("F&ind file...", "Ctrl+R", Cmd::FindFile),
+        item("Open &files...", "Ctrl+B", Cmd::OpenFiles),
         item("&Save", "F2", Cmd::Save),
         item("Save &as...", "", Cmd::SaveAs),
         item("&Close", "Alt+F3", Cmd::Close),
@@ -88,7 +92,7 @@ pub const MENUS: &[Menu] = &[
     Menu { title: "Search", items: &[
         item("&Find...", "Ctrl+F", Cmd::Find),
         item("Find &next", "Ctrl+L", Cmd::FindNext),
-        item("&Replace...", "Ctrl+R", Cmd::Replace),
+        item("&Replace...", "Ctrl+K", Cmd::Replace),
         item("&Go to line...", "Ctrl+G", Cmd::GotoLine),
     ]},
     Menu { title: "Run", items: &[
@@ -112,11 +116,10 @@ pub const MENUS: &[Menu] = &[
     Menu { title: "Options", items: &[
         item("&Next pane", "F6", Cmd::NextPane),
         item("&Zoom pane", "", Cmd::Zoom),
+        item("Na&vigator", "Ctrl+T", Cmd::Navigator),
         item("&Watches pane", "", Cmd::ToggleWatches),
         SEP,
-        item("Theme: &terminal colors", "", Cmd::Theme(ThemeName::Terminal)),
-        item("Theme: &Midnight Commander", "", Cmd::Theme(ThemeName::Commander)),
-        item("Theme: &Borland blue", "", Cmd::Theme(ThemeName::Borland)),
+        item("&Theme...", "", Cmd::PickTheme),
     ]},
     Menu { title: "Help", items: &[
         item("&Keys", "F1", Cmd::Keys),

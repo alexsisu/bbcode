@@ -36,7 +36,9 @@ impl App {
         match started {
             Ok(d) => {
                 self.debugger = Some(d);
-                self.started_from = Some((path, self.doc.buffer.revision()));
+                for d in self.others.iter_mut().chain([&mut self.doc]) {
+                    d.started_from = d.buffer.revision();
+                }
                 self.message = Some("Starting the debugger...".into());
                 self.watches.iter_mut().for_each(|w| w.1.clear());
                 (self.side_row, self.side_scroll) = (0, 0);
@@ -49,9 +51,11 @@ impl App {
     }
 
     pub(super) fn breakpoints(&self) -> Breakpoints {
-        let mut all = self.other_breakpoints.clone();
-        if let Some(p) = &self.doc.path {
-            all.insert(p.clone(), self.doc.buffer.breakpoints().clone());
+        let mut all = self.closed_breakpoints.clone();
+        for d in self.documents() {
+            if let Some(p) = &d.path {
+                all.insert(p.clone(), d.buffer.breakpoints().clone());
+            }
         }
         all
     }
@@ -100,7 +104,7 @@ impl App {
         self.settle = None;
         if let Some(d) = self.debugger.as_mut().filter(|d| !d.stopped) {
             d.forget_stop();
-            if self.focus == Pane::Editor && self.form.is_none() && self.menu.is_none() {
+            if self.focus == Pane::Editor && self.form.is_none() && self.menu.is_none() && self.picker.is_none() {
                 self.focus = Pane::Output;
             }
             self.message = Some("Running...".into());
@@ -115,11 +119,7 @@ impl App {
 
     /// The program being debugged is not the text on screen any more.
     pub fn stale(&self) -> bool {
-        self.debugger.is_some()
-            && match &self.started_from {
-                Some((p, rev)) if self.doc.path.as_ref() == Some(p) => self.doc.buffer.revision() != *rev,
-                _ => self.doc.buffer.modified(),
-            }
+        self.debugger.is_some() && self.doc.buffer.revision() != self.doc.started_from
     }
 
     pub(super) fn effect(&mut self, e: Effect) {
@@ -172,16 +172,8 @@ impl App {
             self.message = Some("Stopped where there is no source to show".into());
             return;
         };
-        if self.doc.path.as_ref() != Some(&path) {
-            if self.doc.buffer.modified() {
-                let what = file_name(&path);
-                self.message = Some(format!("Stopped in {what} line {}; save this file to see it", at.line + 1));
-                return;
-            }
-            match Document::open(&path) {
-                Ok(doc) => self.show_document(doc),
-                Err(e) => return self.fail(e),
-            }
+        if !self.open_path(&path) {
+            return;
         }
         self.doc.buffer.goto_line(at.line + 1);
         self.focus = Pane::Editor;
@@ -192,10 +184,10 @@ impl App {
         self.settle = None;
         let Some(d) = self.debugger.take() else { return };
         // Stepping may have led to another file; come back to the one being worked on.
-        if self.doc.path.as_ref() != Some(&d.script) && !self.doc.buffer.modified() {
-            if let Ok(doc) = Document::open(&d.script) {
-                self.show_document(doc);
-            }
+        if self.doc.path.as_ref() != Some(&d.script) {
+            let focus = self.focus;
+            self.open_path(&d.script);
+            self.focus = focus;
         }
     }
 

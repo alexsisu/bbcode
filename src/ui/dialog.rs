@@ -31,9 +31,7 @@ pub fn drop_down(buf: &mut Buffer, app: &App, m: usize, selected: usize) {
             hot = false;
             x += 1;
         }
-        let current = matches!(it.cmd, Some(Cmd::Theme(n)) if n == t.name);
-        let keys = if current { "✓" } else { it.keys };
-        buf.set_string(r.right() - 2 - keys.width() as u16, y, keys, style);
+        buf.set_string(r.right() - 2 - it.keys.len() as u16, y, it.keys, style);
     }
 }
 
@@ -92,4 +90,29 @@ pub fn dialog(buf: &mut Buffer, area: Rect, form: &Form, t: &Theme) -> Option<Po
         buf.set_stringn(r.x, r.y, format!("  {label}  "), r.width as usize, style);
     }
     cursor
+}
+
+/// Returns where the text cursor belongs.
+pub fn picker<K>(buf: &mut Buffer, area: Rect, p: &Picker<K>, t: &Theme) -> Position {
+    let (outer, field, list) = p.layout(area);
+    shadow(buf, outer, t);
+    Clear.render(outer, buf);
+    let count = if p.loading { format!(" {}... ", p.total) } else { format!(" {} ", p.total) };
+    Block::bordered()
+        .border_type(BorderType::Double)
+        .border_style(t.dialog_frame)
+        .style(t.dialog)
+        .title_top(Line::from(format!(" {} ", p.title)).centered())
+        .title_bottom(Line::from(count).right_aligned())
+        .render(outer, buf);
+    let width = field.width as usize;
+    buf.set_string(field.x, field.y, " ".repeat(width), t.field);
+    let (text, col) = p.input.view(width);
+    buf.set_stringn(field.x, field.y, text, width, t.field);
+    for ((i, row), y) in p.rows().enumerate().skip(p.first(list.height as usize)).zip(list.y..list.bottom()) {
+        let style = if i == p.selected { t.picked } else { t.list };
+        buf.set_string(list.x, y, " ".repeat(width), style);
+        buf.set_stringn(list.x, y, row, width, style);
+    }
+    Position::new(field.x + col as u16, field.y)
 }

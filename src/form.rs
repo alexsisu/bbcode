@@ -38,7 +38,7 @@ impl Input {
     }
 
     /// Returns whether the key was used.
-    fn key(&mut self, k: KeyEvent) -> bool {
+    pub fn key(&mut self, k: KeyEvent) -> bool {
         match k.code {
             KeyCode::Char(c) if !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
                 self.insert(c.encode_utf8(&mut [0; 4]))

@@ -4,12 +4,17 @@ use std::ops::Range;
 use tree_sitter::{InputEdit, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind { Plain, Keyword, Comment, String, Number }
+pub enum Kind { Plain, Keyword, Function, Comment, String, Number }
 
 pub struct Highlighter {
     parser: Parser,
     query: Query,
     kinds: Vec<Kind>,
+}
+
+/// One document's syntax tree and visible colours.
+#[derive(Default)]
+pub struct Colors {
     parsed: Option<(u64, String, Tree)>,
     /// Lines covered by `spans`, and for each its (byte range, kind) list.
     range: Range<usize>,
@@ -27,33 +32,29 @@ impl Highlighter {
             "comment" => Kind::Comment,
             "string" | "escape" => Kind::String,
             "number" => Kind::Number,
+            "function" => Kind::Function,
             "constant" if n.ends_with("builtin") => Kind::Keyword, // None, True, False
             _ => Kind::Plain,
         }).collect();
-        Ok(Highlighter { parser, query, kinds, parsed: None, range: 0..0, spans: vec![] })
+        Ok(Highlighter { parser, query, kinds })
     }
 
-    /// Forget everything; call when a different buffer is shown.
-    pub fn reset(&mut self) {
-        self.parsed = None;
-    }
-
-    pub fn update(&mut self, buf: &Buffer, range: Range<usize>) {
-        let fresh = self.parsed.as_ref().is_some_and(|(r, ..)| *r == buf.revision());
-        if fresh && self.range == range {
+    pub fn update(&mut self, colors: &mut Colors, buf: &Buffer, range: Range<usize>) {
+        let fresh = colors.parsed.as_ref().is_some_and(|(r, ..)| *r == buf.revision());
+        if fresh && colors.range == range {
             return;
         }
         if !fresh {
             let text = buf.text();
-            let old = self.parsed.take().map(|(_, before, mut tree)| {
+            let old = colors.parsed.take().map(|(_, before, mut tree)| {
                 tree.edit(&difference(&before, &text));
                 tree
             });
-            self.parsed = self.parser.parse(&text, old.as_ref()).map(|t| (buf.revision(), text, t));
+            colors.parsed = self.parser.parse(&text, old.as_ref()).map(|t| (buf.revision(), text, t));
         }
-        self.range = range.clone();
-        self.spans = vec![vec![]; range.len()];
-        let Some((_, text, tree)) = &self.parsed else { return };
+        colors.range = range.clone();
+        colors.spans = vec![vec![]; range.len()];
+        let Some((_, text, tree)) = &colors.parsed else { return };
         let mut cursor = QueryCursor::new();
         cursor.set_point_range(Point::new(range.start, 0)..Point::new(range.end, 0));
         let mut found = vec![];
@@ -73,11 +74,13 @@ impl Highlighter {
             for line in r.start_point.row.max(range.start)..(r.end_point.row + 1).min(range.end) {
                 let from = if line == r.start_point.row { r.start_point.column } else { 0 };
                 let to = if line == r.end_point.row { r.end_point.column } else { usize::MAX };
-                self.spans[line - range.start].push((from..to, kind));
+                colors.spans[line - range.start].push((from..to, kind));
             }
         }
     }
+}
 
+impl Colors {
     pub fn kind(&self, line: usize, byte: usize) -> Kind {
         line.checked_sub(self.range.start)
             .and_then(|i| self.spans.get(i))
@@ -122,10 +125,11 @@ mod tests {
         let src = "def f(x):  # hi\n    return None if x not in 'aé' else 42\ns = \"\"\"one\ntwo\"\"\"\ng = f'{x}z'";
         let b = Buffer::new(src);
         let mut h = Highlighter::new().unwrap();
-        h.update(&b, 0..5);
-        let kind = |line: usize, s: &str| h.kind(line, b.lines()[line].find(s).unwrap());
+        let mut c = Colors::default();
+        h.update(&mut c, &b, 0..5);
+        let kind = |line: usize, s: &str| c.kind(line, b.lines()[line].find(s).unwrap());
         assert_eq!(kind(0, "def"), Kind::Keyword);
-        assert_eq!(kind(0, "f("), Kind::Plain);
+        assert_eq!(kind(0, "f("), Kind::Function);
         assert_eq!(kind(0, "# hi"), Kind::Comment);
         for w in ["return", "None", "if", "not", "in", "else"] {
             assert_eq!(kind(1, w), Kind::Keyword, "{w}");
@@ -134,24 +138,25 @@ mod tests {
         assert_eq!(kind(1, "42"), Kind::Number);
         assert_eq!(kind(3, "two"), Kind::String);
         assert_eq!((kind(4, "x"), kind(4, "z")), (Kind::Plain, Kind::String));
-        h.update(&b, 3..4); // starts inside the triple-quoted string
-        assert_eq!(h.kind(3, 0), Kind::String);
+        h.update(&mut c, &b, 3..4); // starts inside the triple-quoted string
+        assert_eq!(c.kind(3, 0), Kind::String);
     }
 
     #[test]
     fn big_file_is_quick() {
         let b = Buffer::new(&"def f(x):\n    return [x + 1, 'abc']\n\n".repeat(7000));
         let mut h = Highlighter::new().unwrap();
+        let mut colors = Colors::default();
         let t = std::time::Instant::now();
-        h.update(&b, 15000..15060);
+        h.update(&mut colors, &b, 15000..15060);
         println!("21k lines: {:?}", t.elapsed());
-        assert_eq!(h.kind(15000, 0), Kind::Keyword);
+        assert_eq!(colors.kind(15000, 0), Kind::Keyword);
         let mut b = b;
         for (what, line, c) in [("valid", 15011, ' '), ("syntax error", 15010, 'x')] {
             b.goto_line(line);
             b.type_char(c);
             let t = std::time::Instant::now();
-            h.update(&b, 15000..15060);
+            h.update(&mut colors, &b, 15000..15060);
             println!("keystroke, {what}: {:?}", t.elapsed());
         }
     }
@@ -159,8 +164,8 @@ mod tests {
     #[test]
     fn incremental_equals_full_parse() {
         let mut b = Buffer::new("def f(x):\n    return 'é' + x  # c\n\nclass A:\n    n = 1\n");
-        let mut inc = Highlighter::new().unwrap();
-        let mut full = Highlighter::new().unwrap();
+        let mut h = Highlighter::new().unwrap();
+        let mut inc = Colors::default();
         let bits = ["'", "\"\"\"", "日", "#", "\n", "def g():", "é", " and ", "1", "("];
         let mut seed = 7usize;
         for step in 0..400 {
@@ -174,9 +179,9 @@ mod tests {
                 _ => { for _ in 0..n / 7 % 9 { b.go(crate::editor::buffer::Move::Right, false) } }
             }
             let all = 0..b.lines().len();
-            inc.update(&b, all.clone());
-            full.reset();
-            full.update(&b, all.clone());
+            h.update(&mut inc, &b, all.clone());
+            let mut full = Colors::default();
+            h.update(&mut full, &b, all.clone());
             for l in all {
                 for c in 0..b.lines()[l].len() {
                     assert_eq!(inc.kind(l, c), full.kind(l, c), "step {step}, {l}:{c} in {:?}", b.text());

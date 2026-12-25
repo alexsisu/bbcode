@@ -37,9 +37,10 @@ pub fn editor(buf: &mut Buffer, r: Rect, app: &App) -> Option<Position> {
             if selection.is_some_and(|(a, b)| a <= pos(n, byte) && pos(n, byte) < b) {
                 return t.selection;
             }
-            match app.highlight.kind(n, byte) {
+            match doc.colors.kind(n, byte) {
                 Kind::Plain => t.text,
                 Kind::Keyword => t.keyword,
+                Kind::Function => t.function,
                 Kind::Comment => t.comment,
                 Kind::String => t.string,
                 Kind::Number => t.number,

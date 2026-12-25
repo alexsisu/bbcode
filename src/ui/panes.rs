@@ -1,6 +1,31 @@
 //! The side pane and the program's terminal.
 use super::*;
 
+/// The project's files.
+pub fn navigator(buf: &mut Buffer, r: Rect, app: &App) {
+    let tree = &app.tree;
+    let title = tree.root.file_name().map_or("/".into(), |n| n.to_string_lossy().into_owned());
+    let inner = window(buf, r, &title, app, Pane::Navigator);
+    let t = &app.theme;
+    for ((i, row), y) in tree.rows.iter().enumerate().skip(tree.scroll).zip(inner.y..inner.bottom()) {
+        let picked = i == tree.selected && app.focus == Pane::Navigator;
+        let mut style = if picked { t.picked } else { t.side };
+        // Files that are open stand out; the one in the editor is underlined too.
+        if app.documents().any(|d| d.path.as_ref() == Some(&row.path)) {
+            style = style.add_modifier(Modifier::BOLD);
+        }
+        if app.doc.path.as_ref() == Some(&row.path) {
+            style = style.add_modifier(Modifier::UNDERLINED);
+        }
+        let arrow = if !row.dir { ' ' } else if row.open { '▾' } else { '▸' };
+        let indent = format!("{}{arrow} ", " ".repeat(row.depth * 2));
+        let plain = if picked { t.picked } else { t.side };
+        buf.set_string(inner.x, y, " ".repeat(inner.width as usize), plain);
+        let (x, _) = buf.set_stringn(inner.x, y, &indent, inner.width as usize, plain);
+        buf.set_stringn(x, y, &row.name, (inner.right() - x) as usize, style);
+    }
+}
+
 /// Watches, variables and the call stack.
 pub fn side_pane(buf: &mut Buffer, r: Rect, app: &App) {
     let title = if app.debugger.is_some() { "Debug" } else { "Watches" };

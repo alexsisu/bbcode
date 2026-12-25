@@ -11,7 +11,7 @@ use std::{
 };
 
 fn app(w: u16, h: u16) -> App {
-    App::new(Rect::new(0, 0, w, h), None, Clipboard::private(), Settings::from_file(None), true, sync_channel(1).0).unwrap()
+    App::new(Rect::new(0, 0, w, h), "/".into(), None, Clipboard::private(), Settings::from_file(None), true, sync_channel(1).0).unwrap()
 }
 fn key(a: &mut App, code: KeyCode) {
     a.event(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
@@ -29,16 +29,18 @@ fn screen(a: &mut App) -> String {
     t.backend().to_string()
 }
 
-const CMDS: &[Option<Cmd>] = &[None, Some(Cmd::Keys), Some(Cmd::Open), Some(Cmd::SaveAs), Some(Cmd::Replace), Some(Cmd::Exit)];
+const CMDS: &[Option<Cmd>] = &[None, Some(Cmd::Keys), Some(Cmd::Open), Some(Cmd::SaveAs), Some(Cmd::Replace), Some(Cmd::Exit), Some(Cmd::PickTheme)];
 
 fn draws_every_state(w: u16, h: u16) {
     let mut a = app(w, h);
     a.doc.buffer.insert("日本\tx = 'é'\n\n# hi");
     for menu in std::iter::once(None).chain((0..MENUS.len()).map(|m| Some((m, 0)))) {
         for cmd in CMDS {
-            for focus in [Pane::Editor, Pane::Output, Pane::Watches] {
+            for focus in [Pane::Editor, Pane::Output, Pane::Watches, Pane::Navigator] {
+                a.show_navigator = focus == Pane::Navigator;
                 for zoomed in [false, true] {
                     a.form = None;
+                    a.picker = None;
                     if let Some(c) = cmd { a.run(*c) }
                     (a.menu, a.focus, a.zoomed) = (menu, focus, zoomed);
                     screen(&mut a);
@@ -68,9 +70,10 @@ fn menu_keyboard_navigation_skips_separators() {
     let mut a = app(80, 24);
     key(&mut a, KeyCode::F(10));
     key(&mut a, KeyCode::Up); // wraps to Exit
-    assert_eq!(a.menu, Some((0, 6)));
+    let last = MENUS[0].items.len() - 1;
+    assert_eq!(a.menu, Some((0, last)));
     key(&mut a, KeyCode::Up); // over the separator
-    assert_eq!(a.menu, Some((0, 4)));
+    assert_eq!(a.menu, Some((0, last - 2)));
     key(&mut a, KeyCode::Left);
     assert_eq!(a.menu, Some((MENUS.len() - 1, 0)));
     key(&mut a, KeyCode::Char('a'));
@@ -97,9 +100,9 @@ fn mouse_menu_click_and_exit() {
     mouse(&mut a, UP, 2, 0);
     assert_eq!(a.menu, Some((0, 0)), "stays open after the title click");
     let r = a.menu_rect(0);
-    mouse(&mut a, DOWN, r.x + 3, r.y + 7);
+    mouse(&mut a, DOWN, r.x + 3, r.y + MENUS[0].items.len() as u16);
     assert!(!a.quit);
-    mouse(&mut a, UP, r.x + 3, r.y + 7);
+    mouse(&mut a, UP, r.x + 3, r.y + MENUS[0].items.len() as u16);
     assert!(a.quit);
 }
 
@@ -180,7 +183,7 @@ fn unsaved_work_is_guarded() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("a.py");
     std::fs::write(&p, "x").unwrap();
-    let mut a = App::new(Rect::new(0, 0, 80, 24), Some(&p), Clipboard::private(), Settings::from_file(None), true, sync_channel(1).0).unwrap();
+    let mut a = App::new(Rect::new(0, 0, 80, 24), p.parent().unwrap().into(), Some(&p), Clipboard::private(), Settings::from_file(None), true, sync_channel(1).0).unwrap();
     typed(&mut a, "1");
     ctrl(&mut a, 'q');
     assert!(!a.quit && title(&a) == "Unsaved changes");
@@ -217,7 +220,7 @@ fn clipboard_find_and_replace() {
     key(&mut a, KeyCode::End);
     ctrl(&mut a, 'v');
     assert_eq!(a.doc.buffer.text(), "one two\noneone two\none");
-    ctrl(&mut a, 'r');
+    ctrl(&mut a, 'k');
     typed(&mut a, "ONE");
     key(&mut a, KeyCode::Tab);
     typed(&mut a, "1");
@@ -286,7 +289,7 @@ impl Run {
         let p = dir.path().join("prog.py");
         std::fs::write(&p, src).unwrap();
         let (tx, rx) = sync_channel(64);
-        let a = App::new(Rect::new(0, 0, 80, 24), Some(&p), Clipboard::private(), Settings::from_file(None), true, tx).unwrap();
+        let a = App::new(Rect::new(0, 0, 80, 24), p.parent().unwrap().into(), Some(&p), Clipboard::private(), Settings::from_file(None), true, tx).unwrap();
         Run { a, rx, dir }
     }
     /// Feed messages until the screen satisfies `ok`.
@@ -402,7 +405,9 @@ fn interrupt_and_stop() {
 #[test]
 fn endless_printing_can_be_stopped() {
     let mut r = Run::new("i = 0\nwhile True:\n    print('spam', i); i += 1\n");
-    r.shows("spam 2000");
+    r.until("lots of spam", |_, s| {
+        s.lines().filter_map(|l| l.strip_prefix("spam ")?.trim().parse::<u32>().ok()).any(|n| n > 2000)
+    });
     r.a.run(Cmd::Stop);
     r.ends();
 }
@@ -585,15 +590,111 @@ fn gutter_click_sets_breakpoint() {
 fn themes_switch_and_every_role_is_opaque() {
     for name in ThemeName::ALL {
         let mut a = app(80, 24);
-        a.run(Cmd::Theme(name));
+        a.set_theme(name);
         assert_eq!(a.theme.name, name);
-        a.run(Cmd::Menu);
-        a.menu = Some((5, 0));
-        assert!(screen(&mut a).contains("✓"));
         // A style without a background would let old text's colours show through.
         let t = &a.theme;
         for s in [t.text, t.keyword, t.selection, t.side, t.output, t.bar, t.dialog, t.picked, t.field, t.exec, t.alert] {
             assert!(s.fg.is_some() && s.bg.is_some(), "{name:?}");
         }
     }
+}
+
+#[test]
+fn theme_picker_previews_and_cancels() {
+    let mut a = app(80, 24);
+    a.run(Cmd::PickTheme);
+    typed(&mut a, "solarized l");
+    assert_eq!(a.theme.name, ThemeName::SolarizedLight);
+    key(&mut a, KeyCode::Esc);
+    assert_eq!(a.theme.name, ThemeName::Terminal);
+    a.run(Cmd::PickTheme);
+    typed(&mut a, "borland\n");
+    assert!(a.theme.name == ThemeName::Borland && a.picker.is_none());
+}
+
+#[test]
+fn several_files_keep_their_own_state() {
+    let mut r = Run::idle("one = 1\n");
+    let b = r.dir.path().join("b.py");
+    std::fs::write(&b, "two = 2\n").unwrap();
+    typed(&mut r.a, "x");
+    r.a.doc.buffer.toggle_breakpoint(0);
+    assert!(r.a.open_path(&b));
+    typed(&mut r.a, "y");
+    ctrl(&mut r.a, 'b');
+    assert!(screen(&mut r.a).contains("*prog.py"));
+    key(&mut r.a, KeyCode::Enter);
+    assert_eq!((r.a.doc.buffer.text().as_str(), r.a.doc.buffer.breakpoints().len()), ("xone = 1\n", 1));
+    ctrl(&mut r.a, 'z');
+    assert!(!r.a.doc.buffer.modified(), "undo survives switching");
+    typed(&mut r.a, "z");
+
+    ctrl(&mut r.a, 'q'); // asks about both; cancelling the second keeps the first
+    key(&mut r.a, KeyCode::Char('d'));
+    key(&mut r.a, KeyCode::Tab);
+    assert!(!r.a.quit && r.a.doc.name() == "b.py" && title(&r.a) == "Unsaved changes");
+    key(&mut r.a, KeyCode::Esc);
+    assert_eq!(r.a.documents().filter(|d| d.buffer.modified()).count(), 2);
+    r.a.run(Cmd::Close);
+    key(&mut r.a, KeyCode::Enter); // save b.py, then close it
+    assert_eq!((r.a.doc.name().as_str(), std::fs::read_to_string(&b).unwrap().as_str()), ("prog.py", "ytwo = 2\n"));
+}
+
+#[test]
+fn run_saves_every_open_file() {
+    let mut r = Run::idle("import helper\n");
+    let h = r.dir.path().join("helper.py");
+    std::fs::write(&h, "print('old')\n").unwrap();
+    r.a.open_path(&h);
+    ctrl(&mut r.a, 'a');
+    typed(&mut r.a, "print('new')");
+    ctrl(&mut r.a, 'b');
+    key(&mut r.a, KeyCode::Enter);
+    key(&mut r.a, KeyCode::F(5));
+    assert!(r.ends().contains("new"));
+}
+
+fn in_project() -> Run {
+    let dir = crate::project::sample();
+    let (tx, rx) = sync_channel(64);
+    let a = App::new(Rect::new(0, 0, 100, 24), dir.path().into(), None, Clipboard::private(), Settings::from_file(None), true, tx).unwrap();
+    Run { a, rx, dir }
+}
+
+#[test]
+fn navigator_browses_and_opens() {
+    let mut r = in_project();
+    r.a.run(Cmd::Navigator);
+    let s = screen(&mut r.a);
+    assert!(s.contains("▸ pkg") && s.contains("main.py") && !s.contains(".git"), "{s}");
+    key(&mut r.a, KeyCode::Down);
+    key(&mut r.a, KeyCode::Right);
+    key(&mut r.a, KeyCode::Down);
+    key(&mut r.a, KeyCode::Down);
+    key(&mut r.a, KeyCode::Enter);
+    assert_eq!((r.a.doc.name().as_str(), r.a.focus), ("util.py", Pane::Editor));
+    let s = screen(&mut r.a);
+    let y = s.lines().position(|l| l.contains("main.py")).unwrap() as u16;
+    mouse(&mut r.a, DOWN, 5, y);
+    assert_eq!(r.a.doc.name(), "main.py");
+    ctrl(&mut r.a, 't'); // focuses, then hides
+    ctrl(&mut r.a, 't');
+    assert!(!r.a.show_navigator && r.a.focus == Pane::Editor);
+}
+
+#[test]
+fn find_file_from_anywhere() {
+    let mut r = in_project();
+    let shifted = KeyEvent::new(KeyCode::Char('R'), KeyModifiers::CONTROL | KeyModifiers::SHIFT);
+    r.a.event(Event::Key(shifted));
+    typed(&mut r.a, "usmo");
+    let end = Instant::now() + Duration::from_secs(5);
+    while r.a.picker.as_ref().unwrap().loading {
+        assert!(Instant::now() < end);
+        if let Ok(m) = r.rx.recv_timeout(Duration::from_millis(50)) { r.a.message(m) }
+    }
+    assert!(screen(&mut r.a).contains("pkg/deep/user_model.py"));
+    key(&mut r.a, KeyCode::Enter);
+    assert_eq!(r.a.doc.buffer.text(), "# pkg/deep/user_model.py\n");
 }

@@ -1,18 +1,23 @@
 //! A buffer plus the file it belongs to. Bytes the user did not edit survive a load and save.
-use crate::editor::buffer::Buffer;
+use super::{buffer::Buffer, highlight::Colors};
 use anyhow::{bail, Context, Result};
 use std::{
     fs::{self, File, OpenOptions},
     io::{ErrorKind, Write},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::SystemTime,
 };
 
 const BOM: &str = "\u{feff}";
 
-#[derive(Debug)]
 pub struct Document {
+    /// Unique while the IDE runs.
+    pub id: u64,
+    pub colors: Colors,
+    /// Text revision the debugged program was started from.
+    pub started_from: u64,
     pub buffer: Buffer,
     pub path: Option<PathBuf>,
     /// First visible line and screen column.
@@ -31,8 +36,19 @@ fn stamp(path: &Path) -> Option<Stamp> {
 }
 
 impl Document {
+    fn new(buffer: Buffer, path: Option<PathBuf>, crlf: bool, bom: bool, stamp: Option<Stamp>) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        Document { id, colors: Colors::default(), started_from: 0, buffer, path, scroll: (0, 0), crlf, bom, stamp }
+    }
+
+    /// Nothing would be missed if this went away.
+    pub fn pristine(&self) -> bool {
+        self.path.is_none() && !self.buffer.modified()
+    }
+
     pub fn untitled() -> Self {
-        Document { buffer: Buffer::new(""), path: None, scroll: (0, 0), crlf: false, bom: false, stamp: None }
+        Self::new(Buffer::new(""), None, false, false, None)
     }
 
     /// A path that does not exist yet opens as an empty document, created on save.
@@ -54,7 +70,7 @@ impl Document {
         let breaks = text.matches('\n').count();
         let crlf = breaks > 0 && text.matches("\r\n").count() == breaks;
         let buffer = if crlf { Buffer::new(&text.replace("\r\n", "\n")) } else { Buffer::new(text) };
-        Ok(Document { buffer, path: Some(path), scroll: (0, 0), crlf, bom, stamp: before })
+        Ok(Self::new(buffer, Some(path), crlf, bom, before))
     }
 
     pub fn name(&self) -> String {
@@ -194,7 +210,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("a.py");
         fs::write(&p, b"\xff\xfe").unwrap();
-        assert!(Document::open(&p).unwrap_err().to_string().contains("UTF-8"));
+        assert!(Document::open(&p).err().unwrap().to_string().contains("UTF-8"));
         assert!(Document::open(d.path()).is_err());
         fs::write(&p, "x").unwrap();
         let mut doc = Document::open(&p).unwrap();

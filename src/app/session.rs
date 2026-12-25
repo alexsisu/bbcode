@@ -11,7 +11,7 @@ impl App {
             return self.step(Resume::Continue, Begin::Run);
         }
         // Like Turbo Pascal, a plain run stops at breakpoints if there are any.
-        let any = !self.doc.buffer.breakpoints().is_empty() || self.other_breakpoints.values().any(|b| !b.is_empty());
+        let any = self.breakpoints().values().any(|b| !b.is_empty());
         self.begin(if any { Then::Debug(Begin::Run) } else { Then::Run });
     }
 
@@ -26,16 +26,9 @@ impl App {
         if self.doc.buffer.modified() || !on_disk {
             return self.save(Some(then));
         }
-        if self.doc.changed_on_disk() {
-            let (path, line) = (self.doc.path.clone(), self.doc.buffer.cursor.line + 1);
-            match path.map(|p| Document::open(&p)) {
-                Some(Ok(mut d)) => {
-                    d.buffer.goto_line(line);
-                    self.show_document(d);
-                }
-                Some(Err(e)) => return self.fail(e),
-                None => return,
-            }
+        self.reload_if_changed();
+        if !self.save_others() {
+            return;
         }
         self.proceed(then);
     }
@@ -80,6 +73,7 @@ impl App {
             return;
         }
         self.end_debugging();
+        self.tree.refresh(); // the program may have written files
         let Some(r) = self.runner.as_mut() else { return };
         let name = file_name(&r.script);
         let ok = status.success();
@@ -118,11 +112,8 @@ impl App {
 
     /// Show a line of a file, opening it if needed.
     pub(super) fn visit(&mut self, path: PathBuf, line: usize) {
-        if self.doc.path.as_ref() == Some(&path) {
-            self.focus = Pane::Editor;
+        if self.open_path(&path) {
             self.mark_error(line);
-        } else {
-            self.guard(Then::OpenAt(path, line));
         }
     }
 }

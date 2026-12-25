@@ -3,6 +3,8 @@ mod clipboard;
 mod command;
 mod editor;
 mod form;
+mod picker;
+mod project;
 mod run;
 mod settings;
 mod ui;
@@ -10,14 +12,16 @@ mod ui;
 use anyhow::{bail, Result};
 use app::App;
 use clipboard::Clipboard;
+use command::Cmd;
 use portable_pty::ExitStatus;
 use ratatui::{
     backend::CrosstermBackend,
     crossterm::{
         cursor,
-        event::{self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event},
+        event::{self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyboardEnhancementFlags,
+            PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags},
         execute,
-        terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
+        terminal::{disable_raw_mode, enable_raw_mode, supports_keyboard_enhancement, EnterAlternateScreen, LeaveAlternateScreen},
     },
     layout::Rect,
     Terminal,
@@ -49,13 +53,20 @@ pub enum Msg {
     DapClosed(u64),
     /// The debugger was downloaded to this folder, or why not.
     Debugpy(Result<std::path::PathBuf, String>),
+    /// Files found by the search with this number, and whether that was all.
+    Files(u64, Vec<String>, bool),
 }
+
+static ENHANCED_KEYS: AtomicBool = AtomicBool::new(false);
 
 /// Runs once: leaving the alternate screen again would move the cursor back over a panic message.
 fn restore() {
     static DONE: AtomicBool = AtomicBool::new(false);
     if DONE.swap(true, Ordering::SeqCst) {
         return;
+    }
+    if ENHANCED_KEYS.load(Ordering::SeqCst) {
+        let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
     }
     let _ = execute!(stdout(), DisableBracketedPaste, DisableMouseCapture, LeaveAlternateScreen, cursor::Show);
     let _ = disable_raw_mode();
@@ -74,6 +85,11 @@ impl TerminalGuard {
         enable_raw_mode()?;
         let guard = TerminalGuard;
         execute!(stdout(), EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste)?;
+        // Lets Ctrl+Shift+R and friends through, where the terminal supports it.
+        if matches!(supports_keyboard_enhancement(), Ok(true)) {
+            ENHANCED_KEYS.store(true, Ordering::SeqCst);
+            execute!(stdout(), PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES))?;
+        }
         Ok(guard)
     }
 }
@@ -106,25 +122,38 @@ fn spawn_sources(tx: SyncSender<Msg>) -> Result<()> {
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.len() > 1 || args.first().is_some_and(|a| a.to_string_lossy().starts_with('-')) {
-        bail!("usage: bibi [file.py]");
+        bail!("usage: bibi [file.py | folder]");
     }
     if !stdout().is_terminal() {
         bail!("bibi needs to run in a terminal");
     }
-    let file = args.first().map(PathBuf::from);
+    // A folder is browsed; a file is edited, within the current folder if it is in there.
+    let here = std::env::current_dir()?;
+    let arg = args.first().map(std::path::absolute).transpose()?;
+    let (root, file): (PathBuf, Option<PathBuf>) = match arg {
+        None => (here, None),
+        Some(p) if p.is_dir() => (p, None),
+        Some(p) if p.starts_with(&here) => (here, Some(p)),
+        Some(p) => (p.parent().unwrap_or(&here).into(), Some(p)),
+    };
     let truecolor = std::env::var("COLORTERM").is_ok_and(|v| v == "truecolor" || v == "24bit");
     let (tx, rx) = sync_channel(64);
-    let mut app = App::new(Rect::default(), file.as_deref(), Clipboard::system(), Settings::load(), truecolor, tx.clone())?;
+    let mut app = App::new(Rect::default(), root, file.as_deref(), Clipboard::system(), Settings::load(), truecolor, tx.clone())?;
 
+    if file.is_none() {
+        app.run(Cmd::Navigator);
+    }
     let guard = TerminalGuard::enter()?;
     let result = catch_unwind(AssertUnwindSafe(|| run(&mut app, tx, rx)));
     drop(guard);
     // `quit` means the user decided about unsaved work; anything else must not lose it.
-    if !app.quit && app.doc.buffer.modified() {
-        let _ = match app.doc.write_recovery() {
-            Ok(p) => writeln!(stderr(), "bibi: unsaved changes were written to {}", p.display()),
-            Err(e) => writeln!(stderr(), "bibi: could not rescue unsaved changes: {e:#}"),
-        };
+    if !app.quit {
+        for doc in app.documents().filter(|d| d.buffer.modified()) {
+            let _ = match doc.write_recovery() {
+                Ok(p) => writeln!(stderr(), "bibi: unsaved changes were written to {}", p.display()),
+                Err(e) => writeln!(stderr(), "bibi: could not rescue {}: {e:#}", doc.name()),
+            };
+        }
     }
     result.unwrap_or_else(|panic| resume_unwind(panic))
 }
@@ -136,7 +165,7 @@ fn run(app: &mut App, tx: SyncSender<Msg>, rx: Receiver<Msg>) -> Result<()> {
     while !app.quit {
         term.autoresize()?;
         let size = term.size()?;
-        app.size = Rect::new(0, 0, size.width, size.height);
+        app.event(Event::Resize(size.width, size.height));
         app.prepare();
         term.draw(|f| ui::draw(f, app))?;
         #[cfg(debug_assertions)]

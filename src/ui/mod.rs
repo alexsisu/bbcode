@@ -6,15 +6,16 @@ pub mod theme;
 
 use crate::{
     app::{App, Form, Pane, MIN_SIZE},
-    command::{Cmd, HINTS, MENUS},
+    command::{HINTS, MENUS},
+    picker::Picker,
     editor::{
         buffer::{cells, col_of, pos},
         highlight::Kind,
     },
 };
-use dialog::{dialog, drop_down};
+use dialog::{dialog, drop_down, picker};
 use editor::editor;
-use panes::{output, side_pane};
+use panes::{navigator, output, side_pane};
 use ratatui::{
     buffer::Buffer,
     layout::{Position, Rect},
@@ -24,7 +25,6 @@ use ratatui::{
     Frame,
 };
 use theme::Theme;
-use unicode_width::UnicodeWidthStr;
 
 pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
@@ -39,6 +39,9 @@ pub fn draw(f: &mut Frame, app: &App) {
     if let Some(r) = l.editor {
         cursor = editor(buf, r, app).filter(|_| app.focus == Pane::Editor && app.menu.is_none());
     }
+    if let Some(r) = l.navigator {
+        navigator(buf, r, app);
+    }
     if let Some(r) = l.watches {
         side_pane(buf, r, app);
     }
@@ -50,7 +53,9 @@ pub fn draw(f: &mut Frame, app: &App) {
     if let Some((m, i)) = app.menu {
         drop_down(buf, app, m, i);
     }
-    if let Some(form) = &app.form {
+    if let Some(p) = &app.picker {
+        cursor = Some(picker(buf, app.desk(), p, &app.theme));
+    } else if let Some(form) = &app.form {
         cursor = dialog(buf, app.desk(), form, &app.theme);
     }
     if let Some(p) = cursor {
@@ -63,7 +68,7 @@ fn window(buf: &mut Buffer, r: Rect, title: &str, app: &App, pane: Pane) -> Rect
     let t = &app.theme;
     let (fill, colors) = match pane {
         Pane::Editor => (t.text, t.editor),
-        Pane::Watches => (t.side, t.side_frame),
+        Pane::Watches | Pane::Navigator => (t.side, t.side_frame),
         Pane::Output => (t.output, t.output_frame),
     };
     let frame = if active { colors.active } else { colors.idle };

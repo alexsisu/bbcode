@@ -10,7 +10,12 @@ impl App {
     }
 
     pub(super) fn keep_focus_visible(&mut self) {
-        if self.focus == Pane::Watches && !self.watches_visible() {
+        let hidden = match self.focus {
+            Pane::Watches => !self.watches_visible(),
+            Pane::Navigator => self.navigator_width() == 0,
+            _ => false,
+        };
+        if hidden {
             self.focus = Pane::Editor;
         }
     }
@@ -23,7 +28,9 @@ impl App {
             }
             Event::Key(k) if k.kind != KeyEventKind::Release => self.key(k),
             Event::Paste(text) => {
-                if let Some(f) = &mut self.form {
+                if let Some(p) = &mut self.picker {
+                    p.paste(&text);
+                } else if let Some(f) = &mut self.form {
                     f.paste(&text);
                 } else if let Some(r) = self.program() {
                     r.paste(&text);
@@ -40,7 +47,17 @@ impl App {
     pub(super) fn key(&mut self, k: KeyEvent) {
         let cmd = Cmd::from_key(k);
         if cmd == Some(Cmd::Exit) {
+            self.picked(Picked::Cancel);
             return self.run(Cmd::Exit);
+        }
+        if let Some(p) = &mut self.picker {
+            let what = if cmd == Some(Cmd::Paste) {
+                p.paste(&self.clipboard.paste());
+                Picked::Moved
+            } else {
+                p.key(k)
+            };
+            return self.picked(what);
         }
         if let Some(f) = &mut self.form {
             if cmd == Some(Cmd::Paste) {
@@ -90,6 +107,8 @@ impl App {
             self.focus = Pane::Editor;
         } else if self.focus == Pane::Watches {
             self.side_key(k);
+        } else if self.focus == Pane::Navigator {
+            self.tree_key(k);
         } else if let (Pane::Output, Some(r)) = (self.focus, &mut self.runner) {
             match k.code {
                 KeyCode::Up => r.scroll(1),
@@ -105,8 +124,36 @@ impl App {
 
     /// The running program, if it is what the keyboard is talking to.
     pub(super) fn program(&mut self) -> Option<&mut Runner> {
-        let listening = self.focus == Pane::Output && self.menu.is_none() && self.form.is_none();
+        let listening = self.focus == Pane::Output && self.menu.is_none() && self.form.is_none() && self.picker.is_none();
         self.runner.as_mut().filter(|r| listening && r.running())
+    }
+
+    fn tree_key(&mut self, k: KeyEvent) {
+        match k.code {
+            KeyCode::Up => self.tree.step(-1),
+            KeyCode::Down => self.tree.step(1),
+            KeyCode::PageUp => self.tree.step(-10),
+            KeyCode::PageDown => self.tree.step(10),
+            KeyCode::Home => self.tree.step(isize::MIN),
+            KeyCode::End => self.tree.step(isize::MAX),
+            KeyCode::Right => self.tree.set_open(true),
+            KeyCode::Left => self.tree.set_open(false),
+            KeyCode::Enter | KeyCode::Char(' ') => self.tree_open(),
+            // Start typing a name to search for it.
+            KeyCode::Char(c) if !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+                self.pick_file();
+                if let Some(p) = &mut self.picker {
+                    p.paste(c.encode_utf8(&mut [0; 4]));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn tree_open(&mut self) {
+        if let Some(p) = self.tree.activate() {
+            self.open_path(&p);
+        }
     }
 
     pub(super) fn edit_key(&mut self, k: KeyEvent) {
@@ -221,6 +268,15 @@ impl App {
             self.selecting = false;
         }
         let desk = self.desk();
+        if let Some(p) = &mut self.picker {
+            let what = match m.kind {
+                MouseEventKind::ScrollUp => p.step(-1),
+                MouseEventKind::ScrollDown => p.step(1),
+                _ if click => p.click(at, desk),
+                _ => Picked::Stay,
+            };
+            return self.picked(what);
+        }
         if let Some(f) = &mut self.form {
             match m.kind {
                 MouseEventKind::ScrollUp => f.scroll(-1),
@@ -261,7 +317,7 @@ impl App {
             return;
         }
         let l = self.layout();
-        let hit = [(Pane::Editor, l.editor), (Pane::Output, l.output), (Pane::Watches, l.watches)]
+        let hit = [(Pane::Navigator, l.navigator), (Pane::Editor, l.editor), (Pane::Output, l.output), (Pane::Watches, l.watches)]
             .into_iter()
             .find_map(|(p, r)| r.filter(|r| r.contains(at)).map(|r| (p, r)));
         match m.kind {
@@ -272,6 +328,8 @@ impl App {
                     r.scroll(if m.kind == MouseEventKind::ScrollUp { 3 } else { -3 });
                 }
             }
+            MouseEventKind::ScrollUp if matches!(hit, Some((Pane::Navigator, _))) => self.tree.step(-3),
+            MouseEventKind::ScrollDown if matches!(hit, Some((Pane::Navigator, _))) => self.tree.step(3),
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if matches!(hit, Some((Pane::Watches, _))) => {
                 let d = if m.kind == MouseEventKind::ScrollUp { -2 } else { 2 };
                 self.side_scroll = self.side_scroll.saturating_add_signed(d);
@@ -293,6 +351,12 @@ impl App {
                             return;
                         }
                         self.text_click(at.x, at.y);
+                    } else if pane == Pane::Navigator && at.y > r.y && at.y + 1 < r.bottom() {
+                        let row = self.tree.scroll + (at.y - r.y - 1) as usize;
+                        if row < self.tree.rows.len() {
+                            self.tree.selected = row;
+                            self.tree_open();
+                        }
                     } else if pane == Pane::Watches && at.y > r.y && at.y + 1 < r.bottom() {
                         let row = self.side_scroll + (at.y - r.y - 1) as usize;
                         if row < self.side_rows().len() {

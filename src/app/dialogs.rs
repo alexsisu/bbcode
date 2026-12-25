@@ -3,7 +3,17 @@ use super::*;
 
 /// What to carry on with once unsaved work has been dealt with.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Then { Exit, New, Open(PathBuf), OpenAt(PathBuf, usize), Run, Debug(Begin) }
+pub enum Then { Exit, New, Close, Run, Debug(Begin) }
+
+/// What a picker chooses from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pick {
+    /// Holds the theme to go back to.
+    Theme(ThemeName),
+    OpenFile,
+    /// Any file of the project; holds the number of its search.
+    File(u64),
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum FormKind {
@@ -75,7 +85,7 @@ impl App {
                     }
                     self.form = Some(f);
                 } else {
-                    self.guard(Then::Open(path));
+                    self.open_path(&std::path::absolute(&path).unwrap_or(path));
                 }
             }
             FormKind::SaveAs(then) => {
@@ -94,7 +104,14 @@ impl App {
             }
             FormKind::Overwrite(path, then) => self.write(path.as_deref(), then),
             FormKind::Unsaved(then) => {
-                if button == 0 { self.save(Some(then)) } else { self.proceed(then) }
+                if button == 0 {
+                    self.save(Some(then));
+                } else if then == Then::Exit {
+                    self.discarded.push(self.doc.id);
+                    self.guard(then);
+                } else {
+                    self.proceed(then);
+                }
             }
             FormKind::Watch => {
                 let expr = f.text(0).trim().to_string();
@@ -161,12 +178,88 @@ impl App {
     pub(super) fn outcome(&mut self, o: Outcome) {
         match o {
             Outcome::Stay => {}
-            Outcome::Cancel => self.form = None,
+            Outcome::Cancel => {
+                self.form = None;
+                self.discarded.clear();
+            }
             Outcome::Press(i) => {
                 if let Some(f) = self.form.take() {
                     self.submit(f, i);
                 }
             }
+        }
+    }
+
+    // ---- pickers ----
+
+    pub(super) fn pick_theme(&mut self) {
+        let names = ThemeName::ALL.iter().map(|t| t.label().to_string()).collect();
+        let mut p = Picker::new(Pick::Theme(self.theme.name), "Theme", names);
+        p.select_item(ThemeName::ALL.iter().position(|t| *t == self.theme.name).unwrap_or(0));
+        self.picker = Some(p);
+    }
+
+    pub(super) fn pick_open_file(&mut self) {
+        if self.others.is_empty() {
+            self.message = Some("No other files are open".into());
+            return;
+        }
+        let names = self.others.iter().map(|d| {
+            let dir = d.path.as_deref().and_then(Path::parent).map(|p| format!("  {}", p.display()));
+            format!("{}{}{}", if d.buffer.modified() { "*" } else { "" }, d.name(), dir.unwrap_or_default())
+        }).collect();
+        self.picker = Some(Picker::new(Pick::OpenFile, "Open files", names));
+    }
+
+    pub(super) fn pick_file(&mut self) {
+        self.searches += 1;
+        let mut p = Picker::new(Pick::File(self.searches), "Find file", vec![]);
+        p.loading = true;
+        self.picker = Some(p);
+        self.search_files = Some(Search::start(self.tree.root.clone(), self.searches, self.tx.clone()));
+    }
+
+    pub(super) fn picked(&mut self, what: Picked) {
+        let Some(p) = &self.picker else { return };
+        match (what, p.kind) {
+            (Picked::Stay, _) => {}
+            // Show each theme as the user moves over it.
+            (Picked::Moved, Pick::Theme(_)) => {
+                if let Some(i) = p.current() {
+                    self.theme = self.theme.with(ThemeName::ALL[i]);
+                }
+            }
+            (Picked::Moved, _) => {}
+            (Picked::Cancel, Pick::Theme(old)) => {
+                self.theme = self.theme.with(old);
+                self.picker = None;
+            }
+            (Picked::Cancel, _) => {
+                self.picker = None;
+                self.search_files = None;
+            }
+            (Picked::Item(i), Pick::File(_)) => {
+                let path = self.tree.root.join(p.item(i));
+                self.picker = None;
+                self.search_files = None;
+                self.open_path(&path);
+            }
+            (Picked::Item(i), Pick::Theme(_)) => {
+                self.picker = None;
+                self.set_theme(ThemeName::ALL[i]);
+            }
+            (Picked::Item(i), Pick::OpenFile) => {
+                self.picker = None;
+                self.activate(i);
+            }
+        }
+    }
+
+    pub(super) fn set_theme(&mut self, name: ThemeName) {
+        self.theme = self.theme.with(name);
+        self.settings.theme = name;
+        if let Err(e) = self.settings.save() {
+            self.message = Some(format!("The theme will not be remembered: {e}"));
         }
     }
 }

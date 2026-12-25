@@ -16,13 +16,15 @@ use crate::{
         document::Document,
         highlight::Highlighter,
     },
+    picker::{Picked, Picker},
+    project::{Search, Tree},
     form::{resolve, Files, Input, Outcome},
     run::{
         debugger::{self, Begin, Breakpoints, Debugger, Effect, Resume},
         runner::{find_python, pythons_on_path, ErrorAt, Runner},
     },
     settings::Settings,
-    ui::theme::Theme,
+    ui::theme::{Theme, ThemeName},
     Msg,
 };
 use anyhow::Result;
@@ -39,11 +41,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub use dialogs::{Form, FormKind, Then};
+pub use dialogs::{Form, FormKind, Pick, Then};
 pub use layout::MIN_SIZE;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Pane { Editor, Output, Watches }
+pub enum Pane { Navigator, Editor, Output, Watches }
 
 pub struct App {
     pub size: Rect,
@@ -56,7 +58,18 @@ pub struct App {
     pub menu: Option<(usize, usize)>,
     pub form: Option<Form>,
     pub message: Option<String>,
+    /// The file in the editor.
     pub doc: Document,
+    /// Other open files, most recently used first.
+    others: Vec<Document>,
+    /// While leaving: files whose changes the user gave up.
+    discarded: Vec<u64>,
+    pub picker: Option<Picker<Pick>>,
+    pub tree: Tree,
+    pub show_navigator: bool,
+    /// The file search feeding the picker, and its number.
+    search_files: Option<Search>,
+    searches: u64,
     pub highlight: Highlighter,
     pub runner: Option<Runner>,
     pub debugger: Option<Debugger>,
@@ -64,12 +77,10 @@ pub struct App {
     pub debugpy: Option<PathBuf>,
     installing: bool,
     after_install: Option<Begin>,
-    /// Text revision the debugged program was started from.
-    started_from: Option<(PathBuf, u64)>,
     /// When to decide that a resumed program is not about to stop again.
     settle: Option<Instant>,
-    /// Breakpoints of files that are not open.
-    other_breakpoints: Breakpoints,
+    /// Breakpoints of files that have been closed.
+    closed_breakpoints: Breakpoints,
     /// Expression and last value.
     pub watches: Vec<(String, String)>,
     pub side_row: usize,
@@ -91,16 +102,17 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(size: Rect, file: Option<&Path>, clipboard: Clipboard, settings: Settings, truecolor: bool, tx: SyncSender<Msg>) -> Result<Self> {
+    pub fn new(size: Rect, root: PathBuf, file: Option<&Path>, clipboard: Clipboard, settings: Settings, truecolor: bool, tx: SyncSender<Msg>) -> Result<Self> {
         let doc = match file {
             Some(p) => Document::open(p)?,
             None => Document::untitled(),
         };
         Ok(App {
             size, theme: Theme::new(settings.theme, truecolor), settings, focus: Pane::Editor, zoomed: false, show_watches: true, menu: None, form: None,
-            message: None, doc, highlight: Highlighter::new()?, clipboard,
-            debugger: None, debugpy: debugger::debugpy_installed(), installing: false, after_install: None, started_from: None,
-            settle: None, other_breakpoints: Breakpoints::new(), watches: vec![], side_row: 0, side_scroll: 0,
+            message: None, doc, others: vec![], discarded: vec![], picker: None,
+            tree: Tree::new(root), show_navigator: false, search_files: None, searches: 0, highlight: Highlighter::new()?, clipboard,
+            debugger: None, debugpy: debugger::debugpy_installed(), installing: false, after_install: None,
+            settle: None, closed_breakpoints: Breakpoints::new(), watches: vec![], side_row: 0, side_scroll: 0,
             runner: None, error: None, error_mark: None, runs: 0, tx,
             search: Default::default(), follow: true, last_click: None, selecting: false, quit: false,
         })
@@ -123,6 +135,11 @@ impl App {
             }
             self.side_scroll = self.side_scroll.min(n.saturating_sub(h));
         }
+        if let Some(r) = self.layout().navigator {
+            let h = r.height.saturating_sub(2).max(1) as usize;
+            let t = &mut self.tree;
+            t.scroll = t.scroll.clamp((t.selected + 1).saturating_sub(h), t.selected);
+        }
         let Some(r) = self.text_rect() else { return };
         let (h, w) = (r.height as usize, r.width as usize);
         let buf = &self.doc.buffer;
@@ -140,7 +157,7 @@ impl App {
         }
         let last = buf.lines().len();
         *top = (*top).min(last - 1);
-        self.highlight.update(buf, *top..(*top + h).min(last));
+        self.highlight.update(&mut self.doc.colors, buf, *top..(*top + h).min(last));
     }
 
     pub fn run(&mut self, cmd: Cmd) {
@@ -153,7 +170,24 @@ impl App {
         let buf = &mut self.doc.buffer;
         match cmd {
             Cmd::Exit => self.guard(Then::Exit),
-            Cmd::New | Cmd::Close => self.guard(Then::New),
+            Cmd::New => self.proceed(Then::New),
+            Cmd::Close => self.guard(Then::Close),
+            Cmd::OpenFiles => self.pick_open_file(),
+            Cmd::FindFile => self.pick_file(),
+            Cmd::Navigator => {
+                if self.show_navigator && self.focus == Pane::Navigator {
+                    self.show_navigator = false;
+                    self.focus = Pane::Editor;
+                } else {
+                    self.show_navigator = true;
+                    self.focus = Pane::Navigator;
+                    self.tree.refresh();
+                    if let Some(p) = &self.doc.path {
+                        self.tree.reveal(p);
+                    }
+                }
+            }
+            Cmd::PickTheme => self.pick_theme(),
             Cmd::Open => self.open_form(),
             Cmd::Save => self.save(None),
             Cmd::SaveAs => self.save_as_form(None),
@@ -216,10 +250,12 @@ impl App {
                 self.toggle_breakpoint(self.doc.buffer.cursor.line);
             }
             Cmd::ClearBreakpoints => {
-                buf.set_breakpoints(Default::default());
-                let others = std::mem::take(&mut self.other_breakpoints);
+                let had = self.breakpoints();
+                self.closed_breakpoints.clear();
+                self.doc.buffer.set_breakpoints(Default::default());
+                self.others.iter_mut().for_each(|d| d.buffer.set_breakpoints(Default::default()));
                 if let Some(d) = &mut self.debugger {
-                    others.keys().chain(&self.doc.path).for_each(|p| d.set_breakpoints(p, Default::default()));
+                    had.keys().for_each(|p| d.set_breakpoints(p, Default::default()));
                 }
             }
             Cmd::AddWatch => {
@@ -233,13 +269,6 @@ impl App {
                 None => self.message = Some("The last run had no error".into()),
             },
             Cmd::Menu => self.menu = Some((0, 0)),
-            Cmd::Theme(name) => {
-                self.theme = self.theme.with(name);
-                self.settings.theme = name;
-                if let Err(e) = self.settings.save() {
-                    self.message = Some(format!("The theme will not be remembered: {e}"));
-                }
-            }
             Cmd::Keys => self.info("Keys", KEYS),
             Cmd::About => self.info("About", &[
                 concat!("BIBI ", env!("CARGO_PKG_VERSION")),
@@ -256,13 +285,14 @@ impl App {
                 self.focus = match self.focus {
                     Pane::Editor => Pane::Output,
                     Pane::Output if self.watches_visible() => Pane::Watches,
+                    Pane::Output | Pane::Watches if self.navigator_width() > 0 => Pane::Navigator,
                     _ => Pane::Editor,
                 }
             }
             Cmd::ToggleWatches => {
                 self.show_watches = !self.show_watches;
                 if self.show_watches && !self.watches_visible() {
-                    self.message = Some("Watches need a window at least 72 columns wide".into());
+                    self.message = Some("Watches need a wider window".into());
                 }
                 self.keep_focus_visible();
             }
@@ -300,6 +330,12 @@ impl App {
                     Err(e) => self.message = Some(format!("Download failed: {e}")),
                 }
             }
+            Msg::Files(id, files, done) => {
+                if let Some(p) = self.picker.as_mut().filter(|p| p.kind == Pick::File(id)) {
+                    p.loading = !done;
+                    p.add(files);
+                }
+            }
             Msg::Input(ev) => self.event(ev),
             Msg::InputClosed | Msg::Terminate => {}
         }
@@ -319,7 +355,9 @@ const KEYS: &[&str] = &[
     "F10 Menu            ^Q  Exit",
     "",
     "^Z ^Y  Undo, redo   ^X ^C ^V  Clipboard",
-    "^F ^L  Find, next   ^R  Replace",
+    "^F ^L  Find, next   ^K  Replace",
+    "^R  Find file       ^B  Open files",
+    "^T  Navigator",
     "^G  Go to line      Shift+arrows  Select",
     "^F2 Stop program    ^E  Go to error",
     "",

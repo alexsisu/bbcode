@@ -2,6 +2,7 @@
 use super::*;
 
 pub struct Layout {
+    pub navigator: Option<Rect>,
     pub editor: Option<Rect>,
     pub output: Option<Rect>,
     pub watches: Option<Rect>,
@@ -17,32 +18,44 @@ impl App {
     pub fn layout(&self) -> Layout {
         let s = self.size;
         let desk = Rect::new(0, 1, s.width, s.height.saturating_sub(2));
-        let mut l = Layout { editor: None, output: None, watches: None };
+        let mut l = Layout { navigator: None, editor: None, output: None, watches: None };
         if self.zoomed {
             *match self.focus {
+                Pane::Navigator => &mut l.navigator,
                 Pane::Editor => &mut l.editor,
                 Pane::Output => &mut l.output,
                 Pane::Watches => &mut l.watches,
             } = Some(desk);
             return l;
         }
+        let left = self.navigator_width();
+        if left > 0 {
+            l.navigator = Some(Rect { width: left, ..desk });
+        }
+        let desk = Rect { x: left, width: desk.width - left, ..desk };
         let top = desk.height * 7 / 10;
         let side = match (self.watches_visible(), self.debugger.is_some()) {
             (false, _) => 0,
-            (true, false) => (s.width / 4).clamp(18, 40),
-            (true, true) => (s.width / 3).clamp(24, 60),
+            (true, false) => (desk.width / 4).clamp(18, 40),
+            (true, true) => (desk.width / 3).clamp(22, 60),
         };
-        l.editor = Some(Rect::new(0, 1, s.width - side, top));
+        l.editor = Some(Rect::new(left, 1, desk.width - side, top));
         if side > 0 {
             l.watches = Some(Rect::new(s.width - side, 1, side, top));
         }
-        l.output = Some(Rect::new(0, 1 + top, s.width, desk.height - top));
+        l.output = Some(Rect::new(left, 1 + top, desk.width, desk.height - top));
         l
     }
 
-    /// Watches are hidden on narrow terminals so the code keeps its width.
+    /// 0 when hidden, or when the window is too narrow to share.
+    pub(super) fn navigator_width(&self) -> u16 {
+        if self.show_navigator && self.size.width >= 60 { (self.size.width / 5).clamp(16, 36) } else { 0 }
+    }
+
+    /// Hidden on narrow terminals so the code keeps its width; more insistent while debugging.
     pub(super) fn watches_visible(&self) -> bool {
-        self.show_watches && self.size.width >= 72
+        let need = if self.debugger.is_some() { 54 } else { 72 };
+        self.show_watches && self.size.width - self.navigator_width() >= need
     }
 
     pub fn menu_title_rect(&self, i: usize) -> Rect {

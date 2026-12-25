@@ -2,23 +2,82 @@
 use ratatui::style::{Color, Modifier, Style};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ThemeName { Terminal, Commander, Borland }
+pub enum ThemeName {
+    Terminal, Commander, Borland, TurboModern, Spaceduck, NightOwl, Woolly, Helsing, SolarizedDark, SolarizedLight,
+}
 
 impl ThemeName {
-    pub const ALL: [ThemeName; 3] = [ThemeName::Terminal, ThemeName::Commander, ThemeName::Borland];
+    pub const ALL: [ThemeName; 10] = [
+        Self::Terminal, Self::Commander, Self::Borland, Self::TurboModern, Self::SolarizedDark, Self::SolarizedLight,
+        Self::Spaceduck, Self::NightOwl, Self::Woolly, Self::Helsing,
+    ];
 
-    /// As written in the settings file.
-    pub fn id(self) -> &'static str {
+    /// The name in the settings file, and the one shown.
+    fn names(self) -> (&'static str, &'static str) {
         match self {
-            ThemeName::Terminal => "terminal",
-            ThemeName::Commander => "mc",
-            ThemeName::Borland => "borland",
+            Self::Terminal => ("terminal", "Terminal colors"),
+            Self::Commander => ("mc", "Midnight Commander"),
+            Self::Borland => ("borland", "Borland blue"),
+            Self::TurboModern => ("turbo-modern", "Turbo Pascal Modern"),
+            Self::Spaceduck => ("spaceduck", "Spaceduck"),
+            Self::NightOwl => ("night-owl", "Night Owlish"),
+            Self::Woolly => ("woolly", "Woolly Pro"),
+            Self::Helsing => ("helsing", "Helsing (light)"),
+            Self::SolarizedDark => ("solarized-dark", "Solarized dark"),
+            Self::SolarizedLight => ("solarized-light", "Solarized light"),
         }
     }
+    pub fn id(self) -> &'static str { self.names().0 }
+    pub fn label(self) -> &'static str { self.names().1 }
     pub fn from_id(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|t| t.id() == id)
     }
 }
+
+/// The few colours a modern theme is described by.
+struct Palette {
+    bg: u32, fg: u32, dim: u32, comment: u32, keyword: u32, function: u32, string: u32, number: u32,
+    /// Selected text, and the background of side panes, bars and dialogs.
+    select: u32, panel: u32, bar: u32, raised: u32,
+    accent: u32, red: u32,
+}
+
+// Colours are taken from the published themes; see "Themes" in the README for credits.
+const TURBO_MODERN: Palette = Palette {
+    bg: 0x252B36, fg: 0xECEFF4, dim: 0x8492A6, comment: 0x8492A6, keyword: 0xFFFFFF, function: 0xFFD75F,
+    string: 0x88C0D0, number: 0xE5F6FF, select: 0x2E4A7F, panel: 0x232838, bar: 0x4C566A, raised: 0x3B4252,
+    accent: 0xFFD75F, red: 0xA03A45,
+};
+const SPACEDUCK: Palette = Palette {
+    bg: 0x16172D, fg: 0xECF0C1, dim: 0x686F9A, comment: 0x818596, keyword: 0xB3A1E6, function: 0x5CCC96,
+    string: 0x00A3CC, number: 0xF2CE00, select: 0x30365F, panel: 0x1B1C36, bar: 0x30365F, raised: 0x1B1C36,
+    accent: 0xE39400, red: 0xB02A00,
+};
+const NIGHT_OWL: Palette = Palette {
+    bg: 0x011627, fg: 0xD6DEEB, dim: 0x6C7A89, comment: 0x637777, keyword: 0xC792EA, function: 0x82AAFF,
+    string: 0xECC48D, number: 0xF78C6C, select: 0x1D3B53, panel: 0x01111D, bar: 0x0B2942, raised: 0x0B2942,
+    accent: 0x7FDBCA, red: 0x9E2B2B,
+};
+const WOOLLY: Palette = Palette {
+    bg: 0x353535, fg: 0xE1DFDD, dim: 0x8A8A8A, comment: 0x8F8E8D, keyword: 0xFF7518, function: 0xE0B0FF,
+    string: 0xFFCC00, number: 0x00FF9C, select: 0x5E5D5C, panel: 0x2A2A2A, bar: 0x252525, raised: 0x454545,
+    accent: 0xFFCC00, red: 0xA03030,
+};
+const HELSING: Palette = Palette {
+    bg: 0xF4F1EA, fg: 0x2A2A2A, dim: 0x8F897F, comment: 0x6B6B6B, keyword: 0x7C6EE6, function: 0x3A7BD5,
+    string: 0x4C9A5F, number: 0xC47A2C, select: 0xE6DCC8, panel: 0xEAE5DC, bar: 0xD6D0C4, raised: 0xEAE5DC,
+    accent: 0x3A7BD5, red: 0xC0392B,
+};
+const SOLARIZED_DARK: Palette = Palette {
+    bg: 0x002B36, fg: 0x93A1A1, dim: 0x586E75, comment: 0x657B83, keyword: 0x859900, function: 0x268BD2,
+    string: 0x2AA198, number: 0xD33682, select: 0x0F4B59, panel: 0x073642, bar: 0x0B4452, raised: 0x073642,
+    accent: 0xB58900, red: 0xDC322F,
+};
+const SOLARIZED_LIGHT: Palette = Palette {
+    bg: 0xFDF6E3, fg: 0x586E75, dim: 0x93A1A1, comment: 0x839496, keyword: 0x859900, function: 0x268BD2,
+    string: 0x2AA198, number: 0xD33682, select: 0xDDD6C1, panel: 0xEEE8D5, bar: 0xDDD6C1, raised: 0xEEE8D5,
+    accent: 0x268BD2, red: 0xDC322F,
+};
 
 /// How a window's frame looks: at rest, focused, and its clickable marks.
 #[derive(Clone, Copy)]
@@ -31,6 +90,7 @@ pub struct Theme {
     pub text: Style,
     pub gutter: Style,
     pub keyword: Style,
+    pub function: Style,
     pub comment: Style,
     pub string: Style,
     pub number: Style,
@@ -85,6 +145,11 @@ fn nearest(rgb: u32) -> Color {
     Color::Indexed(16 + 36 * step(r) + 6 * step(g) + step(b))
 }
 
+fn light(rgb: u32) -> bool {
+    let [_, r, g, b] = rgb.to_be_bytes().map(u32::from);
+    r * 299 + g * 587 + b * 114 > 140_000
+}
+
 fn on(fg: Color, bg: Color) -> Style {
     Style::new().fg(fg).bg(bg)
 }
@@ -95,6 +160,13 @@ impl Theme {
             ThemeName::Terminal => Self::terminal(truecolor),
             ThemeName::Commander => Self::commander(truecolor),
             ThemeName::Borland => Self::borland(truecolor),
+            ThemeName::TurboModern => Self::modern(name, TURBO_MODERN, truecolor),
+            ThemeName::Spaceduck => Self::modern(name, SPACEDUCK, truecolor),
+            ThemeName::NightOwl => Self::modern(name, NIGHT_OWL, truecolor),
+            ThemeName::Woolly => Self::modern(name, WOOLLY, truecolor),
+            ThemeName::Helsing => Self::modern(name, HELSING, truecolor),
+            ThemeName::SolarizedDark => Self::modern(name, SOLARIZED_DARK, truecolor),
+            ThemeName::SolarizedLight => Self::modern(name, SOLARIZED_LIGHT, truecolor),
         }
     }
 
@@ -110,7 +182,7 @@ impl Theme {
         let frame = |fg, bg| Frame { idle: on(fg, bg), active: on(white, bg), mark: on(lime, bg) };
         Theme {
             name: ThemeName::Borland,
-            text: on(yellow, blue), gutter: on(gray, blue), keyword: on(white, blue), comment: on(gray, blue),
+            text: on(yellow, blue), gutter: on(gray, blue), keyword: on(white, blue), function: on(yellow, blue), comment: on(gray, blue),
             string: on(aqua, blue), number: on(lime, blue), selection: on(blue, gray),
             exec: on(black, cyan), alert: on(white, red), editor: frame(gray, blue),
             side: on(black, cyan), side_frame: frame(black, cyan),
@@ -128,7 +200,7 @@ impl Theme {
         let frame = Frame { idle: on(Gray, Blue), active: on(White, Blue), mark: on(LightGreen, Blue) };
         Theme {
             name: ThemeName::Commander,
-            text: on(Gray, Blue), gutter: on(Cyan, Blue), keyword: on(LightYellow, Blue), comment: on(Yellow, Blue),
+            text: on(Gray, Blue), gutter: on(Cyan, Blue), keyword: on(LightYellow, Blue), function: on(White, Blue), comment: on(Yellow, Blue),
             string: on(LightGreen, Blue), number: on(LightCyan, Blue), selection: on(Black, Cyan),
             exec: on(Black, Cyan), alert: on(White, Red), editor: frame,
             side: on(Gray, Blue), side_frame: frame,
@@ -150,7 +222,7 @@ impl Theme {
         let frame = Frame { idle: dim, active: bold, mark: fg(Color::Green) };
         Theme {
             name: ThemeName::Terminal,
-            text: plain, gutter: dim, keyword: fg(Color::Blue).add_modifier(Modifier::BOLD), comment: dim,
+            text: plain, gutter: dim, keyword: fg(Color::Blue).add_modifier(Modifier::BOLD), function: fg(Color::Cyan), comment: dim,
             string: fg(Color::Green), number: fg(Color::Magenta), selection: reverse,
             exec: on(Color::Black, Color::Cyan), alert: on(Color::White, Color::Red), editor: frame,
             side: plain, side_frame: frame, output: plain, output_frame: frame,
@@ -159,6 +231,29 @@ impl Theme {
             dialog: plain, dialog_frame: bold, hotkey: plain.add_modifier(Modifier::UNDERLINED),
             picked: reverse, picked_key: reverse.add_modifier(Modifier::UNDERLINED), list: plain, button: plain,
             field: plain.add_modifier(Modifier::UNDERLINED), field_fresh: reverse, shadow: dim, truecolor,
+        }
+    }
+
+    /// Any theme that is just a palette.
+    fn modern(name: ThemeName, p: Palette, truecolor: bool) -> Self {
+        let c = |rgb| if truecolor { Color::from_u32(rgb) } else { nearest(rgb) };
+        let (bg, fg, dim, accent) = (c(p.bg), c(p.fg), c(p.dim), c(p.accent));
+        let (panel, bar, raised, select) = (c(p.panel), c(p.bar), c(p.raised), c(p.select));
+        let frame = |bg| Frame { idle: on(dim, bg), active: on(accent, bg), mark: on(fg, bg) };
+        // Dark text on a light accent, light text on a dark one.
+        let ink = if light(p.accent) { c(0x101010) } else { c(0xFFFFFF) };
+        Theme {
+            name,
+            text: on(fg, bg), gutter: on(dim, bg), keyword: on(c(p.keyword), bg), function: on(c(p.function), bg),
+            comment: on(c(p.comment), bg).add_modifier(Modifier::ITALIC),
+            string: on(c(p.string), bg), number: on(c(p.number), bg), selection: on(fg, select),
+            exec: on(ink, accent), alert: on(c(0xFFFFFF), c(p.red)), editor: frame(bg),
+            side: on(fg, panel), side_frame: frame(panel), output: on(fg, panel), output_frame: frame(panel),
+            bar: on(fg, bar), bar_key: on(fg, bar).add_modifier(Modifier::BOLD), bar_open: on(ink, accent), bar_open_key: on(ink, accent),
+            dialog: on(fg, raised), dialog_frame: on(accent, raised), hotkey: on(fg, raised).add_modifier(Modifier::UNDERLINED),
+            picked: on(ink, accent), picked_key: on(ink, accent).add_modifier(Modifier::UNDERLINED),
+            list: on(fg, raised), button: on(fg, bar), field: on(fg, bg), field_fresh: on(fg, select),
+            shadow: on(dim, c(if light(p.bg) { p.bar } else { 0x000000 })), truecolor,
         }
     }
 
