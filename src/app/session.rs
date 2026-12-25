@@ -40,6 +40,7 @@ impl App {
         self.message = None;
         self.runner = None; // the old terminal closes before the new one opens
         self.debugger = None;
+        self.later = None;
     }
 
     pub(super) fn output_size(&self) -> (u16, u16) {

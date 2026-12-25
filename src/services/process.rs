@@ -3,61 +3,125 @@ use super::*;
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Write},
+    os::unix::process::CommandExt,
     process::{Child, Command, Stdio},
-    sync::{mpsc::{channel, Sender}, Mutex},
+    sync::{
+        mpsc::{channel, Receiver, Sender},
+        Condvar, Mutex, MutexGuard, PoisonError,
+    },
     thread,
+    time::Duration,
 };
 
 const JEDI: &str = include_str!("jedi_service.py");
 
+/// Long, because the first look at a big library is slow on an old machine.
+const LIMIT: Duration = Duration::from_secs(20);
+/// Failures in a row after which a service is left alone.
+const TRIES: usize = 3;
+
 type Job = (Request, Arc<Snapshot>, Reply);
 
-pub struct Process { jobs: Sender<Job>, child: Arc<Mutex<Option<Child>>> }
+pub struct Process { shared: Arc<Shared> }
 
-impl Process {
-    /// Starts `command` when first needed, and again if it dies, a few times.
-    pub fn new(mut command: Command) -> Self {
-        let (jobs, inbox) = channel::<Job>();
-        let child = Arc::new(Mutex::new(None));
-        let slot = child.clone();
-        thread::spawn(move || {
-            command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-            let mut pipes = None;
-            let mut starts = 0;
-            while let Ok(mut job) = inbox.recv() {
-                // While it was thinking the user typed on: skip to what matters now.
-                while let Ok(newer) = inbox.try_recv() {
-                    job = newer;
+struct Shared { state: Mutex<State>, wake: Condvar }
+
+#[derive(Default)]
+struct State {
+    /// At most one of each kind: the newest.
+    jobs: Vec<Job>,
+    /// Changed only while `closed` is known to be false, so that none is left behind.
+    child: Option<Child>,
+    closed: bool,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl State {
+    fn kill(&mut self) {
+        if let Some(mut c) = self.child.take() {
+            // It leads its own group, so what it started goes too.
+            unsafe { libc::killpg(c.id() as i32, libc::SIGKILL) };
+            let _ = c.wait();
+        }
+    }
+}
+
+/// The two ends of the thread that talks to one child.
+struct Talk { jobs: Sender<Job>, answers: Receiver<Option<Answer>> }
+
+fn talk(child: &mut Child) -> Option<Talk> {
+    let (mut to, mut from) = (child.stdin.take()?, BufReader::new(child.stdout.take()?));
+    let (jobs, inbox) = channel::<Job>();
+    let (outbox, answers) = channel();
+    thread::spawn(move || {
+        while let Ok(job) = inbox.recv() {
+            if outbox.send(ask(&mut to, &mut from, &job)).is_err() {
+                return;
+            }
+        }
+    });
+    Some(Talk { jobs, answers })
+}
+
+fn work(shared: &Shared, mut command: Command, limit: Duration) {
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0);
+    let mut line: Option<Talk> = None;
+    let mut failures = 0;
+    loop {
+        let mut s = shared.lock();
+        while s.jobs.is_empty() && !s.closed {
+            s = shared.wake.wait(s).unwrap_or_else(PoisonError::into_inner);
+        }
+        if s.closed {
+            return;
+        }
+        let job = s.jobs.remove(0);
+        if failures >= TRIES {
+            drop(s);
+            job.2.send(Answer::Unavailable("the service keeps failing".into()));
+            continue;
+        }
+        if line.is_none() {
+            match command.spawn() {
+                Ok(mut c) => {
+                    line = talk(&mut c);
+                    s.child = Some(c);
                 }
-                if pipes.is_none() {
-                    starts += 1;
-                    let started = if starts <= 3 { command.spawn() } else { Err(std::io::Error::other("it keeps failing")) };
-                    match started {
-                        Ok(mut c) => {
-                            pipes = c.stdin.take().zip(c.stdout.take().map(BufReader::new));
-                            *slot.lock().unwrap() = Some(c);
-                        }
-                        Err(e) => {
-                            job.2.send(Answer::Unavailable(e.to_string()));
-                            continue;
-                        }
-                    }
-                }
-                let answer = pipes.as_mut().and_then(|(i, o)| ask(i, o, &job));
-                match answer {
-                    Some(a) => job.2.send(a),
-                    None => {
-                        pipes = None;
-                        if let Some(mut c) = slot.lock().unwrap().take() {
-                            let _ = c.kill();
-                            let _ = c.wait();
-                        }
-                        job.2.send(Answer::Unavailable("the service stopped".into()));
-                    }
+                Err(e) => {
+                    drop(s);
+                    failures += 1;
+                    job.2.send(Answer::Unavailable(e.to_string()));
+                    continue;
                 }
             }
+        }
+        drop(s);
+        let answer = line.as_ref().and_then(|t| {
+            t.jobs.send(job.clone()).ok()?;
+            t.answers.recv_timeout(limit).ok()?
         });
-        Process { jobs, child }
+        let answer = answer.inspect(|_| failures = 0).unwrap_or_else(|| {
+            failures += 1;
+            line = None;
+            shared.lock().kill();
+            Answer::Unavailable("the service gave no answer".into())
+        });
+        job.2.send(answer);
+    }
+}
+
+impl Process {
+    /// Starts `command` when first needed, and again if it dies or takes too long.
+    pub fn new(command: Command, limit: Duration) -> Self {
+        let shared = Arc::new(Shared { state: Mutex::default(), wake: Condvar::new() });
+        let worker = shared.clone();
+        thread::spawn(move || work(&worker, command, limit));
+        Process { shared }
     }
 
     /// Python completion by jedi: the private copy if there is one, else the environment's.
@@ -65,29 +129,35 @@ impl Process {
         let mut c = Command::new(python);
         // Isolated, so that a project's own json.py is not mistaken for the real one.
         c.args(["-I", "-u", "-c", JEDI]).args(private);
-        Process::new(c)
+        Process::new(c, LIMIT)
     }
 
     /// A command line from the settings file.
-    pub fn shell(line: &str) -> Self {
+    pub fn shell(line: &str) -> Self { Self::shell_within(line, LIMIT) }
+
+    pub fn shell_within(line: &str, limit: Duration) -> Self {
         let mut c = Command::new("/bin/sh");
         c.arg("-c").arg(format!("exec {line}"));
-        Process::new(c)
+        Process::new(c, limit)
     }
 }
 
 impl Service for Process {
     fn request(&self, what: Request, at: Arc<Snapshot>, reply: Reply) {
-        let _ = self.jobs.send((what, at, reply));
+        let mut s = self.shared.lock();
+        s.jobs.retain(|j| j.0 != what);
+        s.jobs.push((what, at, reply));
+        self.shared.wake.notify_one();
     }
 }
 
 impl Drop for Process {
     fn drop(&mut self) {
-        if let Some(mut c) = self.child.lock().ok().and_then(|mut c| c.take()) {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
+        let mut s = self.shared.lock();
+        s.closed = true;
+        s.jobs.clear();
+        s.kill();
+        self.shared.wake.notify_one();
     }
 }
 
@@ -131,4 +201,56 @@ fn a_shell_command_can_be_a_service() {
     let dead = Process::shell("true");
     dead.request(Request::Complete, at, Reply { id: 8, rank: 0, tx });
     assert!(matches!(rx.recv().unwrap(), Msg::Answer { id: 8, answer: Answer::Unavailable(_), .. }));
+}
+
+#[cfg(test)]
+fn requests(p: &Process, whats: &[Request]) -> Receiver<Msg> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(16);
+    for (id, what) in (1..).zip(whats) {
+        let at = Arc::new(Snapshot { path: None, root: "/".into(), text: "h".into(), cursor: Pos { line: 0, col: 1 } });
+        p.request(*what, at, Reply { id, rank: 0, tx: tx.clone() });
+        thread::sleep(Duration::from_millis(100));
+    }
+    rx
+}
+
+#[test]
+fn newest_request_of_each_kind_is_answered() {
+    use Request::*;
+    let p = Process::shell("sh -c 'while read -r l; do sleep 0.6; echo \"{}\"; done'");
+    let rx = requests(&p, &[Complete, Definition, Complete, Complete]);
+    let ids: Vec<u64> = rx.iter().map(|m| if let Msg::Answer { id, .. } = m { id } else { 0 }).collect();
+    assert_eq!(ids, [1, 2, 4]);
+}
+
+#[test]
+fn hung_service_is_restarted() {
+    // The first process hangs; the next one works.
+    let d = tempfile::tempdir().unwrap();
+    let flag = d.path().join("f");
+    let p = Process::shell_within(
+        &format!("sh -c 'if [ -e {0} ]; then while read -r l; do echo \"{{}}\"; done; else touch {0}; sleep 60; fi'", flag.display()),
+        Duration::from_millis(500),
+    );
+    let first = requests(&p, &[Request::Complete]).recv().unwrap();
+    assert!(matches!(first, Msg::Answer { answer: Answer::Unavailable(_), .. }));
+    let second = requests(&p, &[Request::Complete]).recv().unwrap();
+    assert!(matches!(second, Msg::Answer { answer: Answer::Items(_), .. }));
+}
+
+#[test]
+fn dropping_a_hung_service_leaves_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let log = d.path().join("pids");
+    // Two processes: the shell and what it started.
+    let p = Process::shell(&format!("sh -c 'echo $$ >> {0}; sleep 30 & echo $! >> {0}; wait'", log.display()));
+    let _rx = requests(&p, &[Request::Complete, Request::Complete, Request::Definition]);
+    thread::sleep(Duration::from_millis(300));
+    drop(p);
+    thread::sleep(Duration::from_millis(300));
+    let pids: Vec<i32> = std::fs::read_to_string(&log).unwrap().lines().map(|l| l.parse().unwrap()).collect();
+    assert_eq!(pids.len(), 2, "started once");
+    for p in pids {
+        assert_ne!(unsafe { libc::kill(p, 0) }, 0, "{p} is alive");
+    }
 }

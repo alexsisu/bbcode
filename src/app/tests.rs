@@ -772,3 +772,196 @@ fn smart_python_members_and_definitions() {
     r.pump("definition", |a| a.doc.name() == "shapes.py");
     assert_eq!(r.a.doc.buffer.cursor, pos(2, 4));
 }
+
+// ---- late events ----
+// Each of these once lost work, crashed or misled; see docs/architecture-review.md.
+
+use crate::services::{Answer, Item, Reply, Request, Service, Snapshot};
+
+/// Takes requests; the test sends the answers.
+struct Silent;
+impl Service for Silent { fn request(&self, _: Request, _: std::sync::Arc<Snapshot>, _: Reply) {} }
+
+/// prog.py is on screen; other.py is open with unsaved work.
+fn two_files(src: &str) -> (Run, std::path::PathBuf) {
+    let mut r = Run::idle(src);
+    r.a.services = vec![Box::new(Silent)];
+    let (prog, other) = (r.a.doc.path.clone().unwrap(), r.dir.path().join("other.py"));
+    std::fs::write(&other, "two = 2\n").unwrap();
+    r.a.open_path(&other);
+    typed(&mut r.a, "precious");
+    r.a.open_path(&prog);
+    (r, other)
+}
+/// Ctrl+D; returns the request's number.
+fn look_up(r: &mut Run) -> u64 {
+    ctrl(&mut r.a, 'd');
+    r.a.lookup.as_ref().unwrap().id
+}
+fn place(r: &mut Run, id: u64, p: &std::path::Path, line: usize) {
+    r.a.message(Msg::Answer { id, rank: 0, answer: Answer::Place(Some((p.into(), line))) });
+}
+fn suggest(r: &mut Run, label: &str) {
+    let items = vec![Item { label: label.into(), kind: "w".into() }];
+    r.a.message(Msg::Answer { id: r.a.requests, rank: 0, answer: Answer::Items(items) });
+    assert!(r.a.completing());
+}
+
+#[test]
+fn late_definition_stays_out_of_the_way() {
+    let (mut r, other) = two_files("one = 1\n");
+    let id = look_up(&mut r);
+    typed(&mut r.a, "x");
+    place(&mut r, id, &other, 1);
+    assert_eq!((r.a.doc.name().as_str(), r.a.message.as_deref()), ("prog.py", Some("Defined in other.py, line 1")));
+
+    let id = look_up(&mut r);
+    r.a.run(Cmd::Close);
+    assert!(r.a.form.as_ref().unwrap().body[0].contains("prog.py"));
+    place(&mut r, id, &other, 1);
+    key(&mut r.a, KeyCode::Char('d'));
+    let open: Vec<_> = r.a.documents().map(|d| (d.name(), d.buffer.text())).collect();
+    assert_eq!(open, [("other.py".to_string(), "precioustwo = 2\n".to_string())], "Discard closes what it named");
+}
+
+#[test]
+fn dialogs_act_on_the_file_they_are_about() {
+    // Even if something did switch files under them.
+    let (mut r, other) = two_files("one = 1\n");
+    typed(&mut r.a, "x");
+    r.a.run(Cmd::Close);
+    r.a.open_path(&other);
+    key(&mut r.a, KeyCode::Char('d'));
+    assert!(r.a.documents().any(|d| d.buffer.text().contains("precious")));
+
+    let (mut r, other) = two_files("one = 1\n");
+    r.a.run(Cmd::SaveAs);
+    r.a.open_path(&other);
+    r.a.form.as_mut().unwrap().fields[0].1 = crate::form::Input::new("copy.py");
+    key(&mut r.a, KeyCode::Enter);
+    assert_eq!(std::fs::read_to_string(r.dir.path().join("copy.py")).unwrap(), "one = 1\n");
+}
+
+#[test]
+fn popup_belongs_to_one_word_in_one_file() {
+    let (mut r, other) = two_files(&"x = 1\n".repeat(60));
+    r.a.doc.buffer.goto_line(61);
+    typed(&mut r.a, "cus");
+    suggest(&mut r, "customer");
+    r.a.open_path(&other); // shorter
+    screen(&mut r.a);
+    key(&mut r.a, KeyCode::Tab);
+    assert!(!r.a.doc.buffer.text().contains("customer"));
+
+    let (mut r, _) = two_files("a = 1\nb = 2\nc = 3\n");
+    typed(&mut r.a, "cus");
+    suggest(&mut r, "customer");
+    r.a.doc.buffer.goto_line(3);
+    key(&mut r.a, KeyCode::Tab);
+    assert_eq!(r.a.doc.buffer.lines().len(), 4, "{:?}", r.a.doc.buffer.lines());
+}
+
+#[test]
+fn open_files_list_picks_files_not_positions() {
+    let (mut r, other) = two_files("one = 1\n");
+    let prog = r.a.doc.path.clone().unwrap();
+    r.a.run(Cmd::New);
+    typed(&mut r.a, "scratch");
+    r.a.run(Cmd::OpenFiles); // prog.py, other.py
+    key(&mut r.a, KeyCode::Down);
+    r.a.open_path(&prog);
+    key(&mut r.a, KeyCode::Enter);
+    assert_eq!(r.a.doc.path, Some(other));
+}
+
+#[test]
+fn giving_up_changes_lasts_for_one_exit_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let (mut r, other) = two_files("one = 1\n");
+    std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o444)).unwrap();
+    typed(&mut r.a, "x");
+    ctrl(&mut r.a, 'q');
+    key(&mut r.a, KeyCode::Char('d')); // give up prog.py
+    key(&mut r.a, KeyCode::Char('s')); // other.py is read-only, so we stay
+    assert!(!r.a.quit && r.a.form.is_none(), "{:?}", r.a.message);
+    ctrl(&mut r.a, 'q');
+    let mut asked = vec![];
+    while let Some(f) = &r.a.form {
+        asked.push(f.body[0].clone());
+        key(&mut r.a, KeyCode::Char('d'));
+    }
+    assert!(r.a.quit && asked.len() == 2 && asked.iter().any(|s| s.contains("prog.py")), "{asked:?}");
+}
+
+#[test]
+fn download_carries_on_only_where_it_was_asked_for() {
+    let done = || Msg::Installed("debugpy-1.8.21", Ok("/nowhere".into()));
+    for case in ["same", "other file", "menu"] {
+        let (mut r, other) = two_files("one = 1\n");
+        r.a.after_install = Some((r.a.doc.id, crate::run::debugger::Begin::Run));
+        match case {
+            "other file" => { r.a.open_path(&other); }
+            "menu" => key(&mut r.a, KeyCode::F(10)),
+            _ => {}
+        }
+        r.a.message(done());
+        assert_eq!(r.a.debugger.is_some(), case == "same", "{case}");
+        assert!(r.a.form.is_none(), "{case}");
+    }
+}
+
+#[test]
+fn definition_message_does_not_depend_on_order() {
+    for flip in [false, true] {
+        let (mut r, _) = two_files("one = 1\n");
+        r.a.services.push(Box::new(Silent));
+        let id = look_up(&mut r);
+        let mut answers = vec![(0, Answer::Unavailable("why".into())), (1, Answer::Place(None))];
+        if flip { answers.reverse() }
+        for (i, (rank, answer)) in answers.into_iter().enumerate() {
+            assert_eq!(r.a.message.as_deref(), Some("Looking for the definition..."), "{i} answered");
+            r.a.message(Msg::Answer { id, rank, answer });
+        }
+        assert_eq!(r.a.message.as_deref(), Some("No definition found: why"));
+    }
+}
+
+#[test]
+fn debugger_waits_for_open_dialogs() {
+    let Some(mut r) = debug("import helper, time\ntime.sleep(0.7)\nhelper.go()\n") else { return };
+    let (prog, helper) = (r.a.doc.path.clone().unwrap(), r.dir.path().join("helper.py"));
+    std::fs::write(&helper, "def go():\n    x = 1\n    return x\n").unwrap();
+    r.a.open_path(&helper);
+    r.a.toggle_breakpoint(1);
+    r.a.open_path(&prog);
+    key(&mut r.a, KeyCode::F(5));
+    r.a.run(Cmd::GotoLine);
+    r.until("stop", |a, _| a.paused());
+    assert_eq!((r.a.doc.name().as_str(), title(&r.a)), ("prog.py", "Go to line"));
+    assert_eq!(r.a.message.as_deref(), Some("Stopped in helper.py, line 2"));
+    key(&mut r.a, KeyCode::Esc);
+    assert_eq!((r.a.doc.name().as_str(), r.a.exec_line()), ("helper.py", Some(1)));
+    // The same on the way back, when the program ends.
+    r.a.run(Cmd::GotoLine);
+    r.a.run(Cmd::Run);
+    r.a.run(Cmd::GotoLine);
+    r.until("exit", |a, _| a.debugger.is_none());
+    assert_eq!(r.a.doc.name(), "helper.py");
+    key(&mut r.a, KeyCode::Esc);
+    assert_eq!(r.a.doc.name(), "prog.py");
+}
+
+#[test]
+fn running_is_noticed_while_printing() {
+    let Some(mut r) = debug("x = 1\ny = 2\nwhile True: print('spam')\n") else { return };
+    r.a.toggle_breakpoint(1);
+    key(&mut r.a, KeyCode::F(5));
+    r.paused_at(2);
+    key(&mut r.a, KeyCode::F(5));
+    let end = Instant::now() + Duration::from_secs(5);
+    while r.a.exec_line().is_some() {
+        assert!(Instant::now() < end, "still shown as stopped");
+        screen(&mut r.a);
+        assert!(crate::step(&mut r.a, &r.rx).unwrap());
+    }
+}

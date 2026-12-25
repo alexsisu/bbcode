@@ -12,7 +12,7 @@ except Exception:
 
 def answer(q):
     if jedi is None:
-        return {"error": "no jedi"}
+        return {"error": "it needs Options > Smart Python"}
     script = jedi.Script(q["text"], path=q["path"], project=jedi.Project(q["root"]))
     at = q["line"], q["column"]
     if q["method"] == "complete":

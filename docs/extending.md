@@ -4,7 +4,7 @@ Completion and go-to-definition come from *services*. BIBI asks all of them and 
 
 ## A service in any language
 
-Add a line to `~/.config/bibi/config.toml`; the command is run by `/bin/sh` when first needed:
+Add a line to `~/.config/bibi/config.toml` (in double quotes, write `\"` for a quote); the command is run by `/bin/sh` when first needed:
 
     service.mine = "python3 /path/to/my_service.py"
 
@@ -17,7 +17,10 @@ It reads one JSON object per line and must write exactly one line in reply to ea
 - `label` replaces the partial word before the cursor. `kind` is shown beside it.
 - `definition` expects `{"path": "/p/b.py", "line": 10}`.
 - Reply `{}` to methods you do not know: more may be added.
-- Flush after each line. While you are busy, only the newest request waits for you.
+- Flush after each line. While you are busy, only the newest request of each method waits for you.
+- Answer within 20 seconds, or the process is stopped and started again for the next request.
+  After three failures in a row BIBI leaves it alone until the next start.
+- To say that you cannot work, reply `{"error": "why"}`.
 
 A complete example:
 
@@ -31,4 +34,5 @@ A complete example:
 
 In `src/services/mod.rs`, add a variant to `Request` (say `Hover`) and to `Answer`, send it with
 `App::ask`, and handle the answer in `App::answer` (`src/app/assist.rs`). Built-in services
-implement the `Service` trait; `words.rs` is the smallest example.
+implement the `Service` trait; `words.rs` is the smallest example. Answers arrive late: check that the
+user is still in the same place, as `App::located` does, before changing what is on screen.

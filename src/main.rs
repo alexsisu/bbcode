@@ -177,28 +177,37 @@ fn run(app: &mut App, tx: SyncSender<Msg>, rx: Receiver<Msg>) -> Result<()> {
         if std::env::var_os("BIBI_TEST_PANIC").is_some() && app.doc.buffer.modified() {
             panic!("test panic");
         }
-        // Handle a burst as one redraw, but keep drawing if a program never stops printing.
-        let start = Instant::now();
-        let first = match app.deadline() {
-            Some(t) => rx.recv_timeout(t.saturating_duration_since(start)),
-            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
-        };
-        let mut next = match first {
-            Ok(m) => Some(m),
-            Err(RecvTimeoutError::Timeout) => {
-                app.tick();
-                None
-            }
-            Err(e) => return Err(e.into()),
-        };
-        while let Some(msg) = next {
-            match msg {
-                Msg::Input(ev) => app.event(ev),
-                Msg::InputClosed | Msg::Terminate => return Ok(()),
-                other => app.message(other),
-            }
-            next = if app.quit || start.elapsed() > Duration::from_millis(16) { None } else { rx.try_recv().ok() };
+        if !step(app, &rx)? {
+            return Ok(());
         }
     }
     Ok(())
+}
+
+/// Wait until something happens and handle it. False if the IDE has to end.
+fn step(app: &mut App, rx: &Receiver<Msg>) -> Result<bool> {
+    let start = Instant::now();
+    let first = match app.deadline() {
+        // Checked first, or a program that never stops printing would put it off for ever.
+        Some(t) if t <= start => Err(RecvTimeoutError::Timeout),
+        Some(t) => rx.recv_timeout(t - start),
+        None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+    };
+    let mut next = match first {
+        Ok(m) => Some(m),
+        Err(RecvTimeoutError::Timeout) => {
+            app.tick();
+            None
+        }
+        Err(e) => return Err(e.into()),
+    };
+    // Handle a burst as one redraw, but keep drawing if messages never stop.
+    while let Some(msg) = next {
+        match msg {
+            Msg::InputClosed | Msg::Terminate => return Ok(false),
+            m => app.message(m),
+        }
+        next = if app.quit || start.elapsed() > Duration::from_millis(16) { None } else { rx.try_recv().ok() };
+    }
+    Ok(true)
 }

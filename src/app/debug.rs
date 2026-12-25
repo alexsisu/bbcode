@@ -5,6 +5,14 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Side { Nothing, Watch(usize), Var(usize), Frame(usize) }
 
+/// A change of file that waits until nothing is open over the panes.
+pub struct Later {
+    /// The file on screen at the time. If the user goes elsewhere, that choice stands.
+    doc: u64,
+    /// Go back to this file, or, if `None`, to where the program is paused.
+    to: Option<PathBuf>,
+}
+
 impl App {
     pub fn paused(&self) -> bool {
         self.debugger.as_ref().is_some_and(|d| d.stopped)
@@ -16,12 +24,12 @@ impl App {
 
     pub(super) fn launch_debug(&mut self, begin: Begin) {
         let Some(path) = self.doc.path.clone() else { return };
-        if self.debugpy.is_none() && self.installing.is_some() {
+        if self.debugpy.is_none() && self.installing.is_some_and(|p| std::ptr::eq(p, &DEBUGPY)) {
             self.message = Some("Still downloading the debugger...".into());
             return;
         }
         let Some(debugpy) = self.debugpy.clone() else {
-            let mut f = Form::new(FormKind::GetDebugpy(begin), "Debugger", &["Download", "Cancel"]);
+            let mut f = Form::new(FormKind::GetDebugpy(self.doc.id, begin), "Debugger", &["Download", "Cancel"]);
             f.body = vec![
                 "Debugging needs debugpy, which is not installed yet.".into(),
                 "Download it once from PyPI? Your projects are not touched.".into(),
@@ -104,7 +112,7 @@ impl App {
         self.settle = None;
         if let Some(d) = self.debugger.as_mut().filter(|d| !d.stopped) {
             d.forget_stop();
-            if self.focus == Pane::Editor && self.form.is_none() && self.menu.is_none() && self.picker.is_none() {
+            if self.focus == Pane::Editor && !self.overlay() {
                 self.focus = Pane::Output;
             }
             self.message = Some("Running...".into());
@@ -172,6 +180,11 @@ impl App {
             self.message = Some("Stopped where there is no source to show".into());
             return;
         };
+        if self.overlay() {
+            self.message = Some(format!("Stopped in {}, line {}", file_name(&path), at.line + 1));
+            self.later = Some(Later { doc: self.doc.id, to: None });
+            return;
+        }
         if !self.open_path(&path) {
             return;
         }
@@ -182,12 +195,33 @@ impl App {
 
     pub(super) fn end_debugging(&mut self) {
         self.settle = None;
+        self.later = None;
         let Some(d) = self.debugger.take() else { return };
         // Stepping may have led to another file; come back to the one being worked on.
         if self.doc.path.as_ref() != Some(&d.script) {
-            let focus = self.focus;
-            self.open_path(&d.script);
-            self.focus = focus;
+            if self.overlay() {
+                self.later = Some(Later { doc: self.doc.id, to: Some(d.script.clone()) });
+            } else {
+                self.return_to(&d.script);
+            }
+        }
+    }
+
+    fn return_to(&mut self, script: &Path) {
+        let focus = self.focus;
+        self.open_path(script);
+        self.focus = focus;
+    }
+
+    /// Once dialogs are closed, do what had to wait for that.
+    pub(super) fn catch_up(&mut self) {
+        if self.overlay() {
+            return;
+        }
+        match self.later.take().filter(|l| l.doc == self.doc.id) {
+            Some(Later { to: Some(script), .. }) => self.return_to(&script),
+            Some(Later { to: None, .. }) if self.paused() => self.show_frame(),
+            _ => {}
         }
     }
 

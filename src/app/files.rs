@@ -12,21 +12,25 @@ impl App {
 
     /// Do `then`, asking first about each file whose unsaved work it would lose.
     pub(super) fn guard(&mut self, then: Then) {
-        let lost = |d: &Document| d.buffer.modified() && !self.discarded.contains(&d.id);
+        let (leaving, given_up) = match &then {
+            Then::Exit(ids) => (true, ids.as_slice()),
+            _ => (false, &[][..]),
+        };
+        let lost = |d: &Document| d.buffer.modified() && !given_up.contains(&d.id);
         if !lost(&self.doc) {
-            match self.others.iter().position(lost).filter(|_| then == Then::Exit) {
+            match self.others.iter().position(lost).filter(|_| leaving) {
                 Some(i) => self.activate(i),
                 None => return self.proceed(then),
             }
         }
-        let mut f = Form::new(FormKind::Unsaved(then), "Unsaved changes", &["Save", "Discard", "Cancel"]);
+        let mut f = Form::new(FormKind::Unsaved(self.doc.id, then), "Unsaved changes", &["Save", "Discard", "Cancel"]);
         f.body = vec![format!("{} has been modified.", self.doc.name())];
         self.form = Some(f);
     }
 
     pub(super) fn proceed(&mut self, then: Then) {
         match then {
-            Then::Exit => match self.runner.as_ref().filter(|r| r.running()) {
+            Then::Exit(_) => match self.runner.as_ref().filter(|r| r.running()) {
                 Some(r) => {
                     let mut f = Form::new(FormKind::StopAndExit, "Still running", &["Stop and exit", "Cancel"]);
                     f.body = vec![format!("{} is still running.", file_name(&r.script))];
@@ -40,7 +44,6 @@ impl App {
             Then::Close => {
                 let next = if self.others.is_empty() { Document::untitled() } else { self.others.remove(0) };
                 let closed = std::mem::replace(&mut self.doc, next);
-                self.discarded.clear();
                 if let Some(p) = closed.path {
                     self.closed_breakpoints.insert(p, closed.buffer.breakpoints().clone());
                 }
@@ -82,6 +85,18 @@ impl App {
         self.shown();
     }
 
+    /// Make the file with this id the active one. False if it is not open any more.
+    pub(super) fn bring(&mut self, id: u64) -> bool {
+        if self.doc.id == id {
+            return true;
+        }
+        let i = self.others.iter().position(|d| d.id == id);
+        if let Some(i) = i {
+            self.activate(i);
+        }
+        i.is_some()
+    }
+
     /// Switch to one of the other open files.
     pub(super) fn activate(&mut self, i: usize) {
         let doc = self.others.remove(i);
@@ -108,6 +123,8 @@ impl App {
             Ok(mut d) => {
                 d.buffer.goto_line(self.doc.buffer.cursor.line + 1);
                 d.buffer.set_breakpoints(self.doc.buffer.breakpoints().clone());
+                d.id = self.doc.id; // still the same file to whoever refers to it
+                d.started_from = u64::MAX; // but not the text the program was started from
                 self.doc = d;
                 self.follow = true;
             }
@@ -163,7 +180,7 @@ impl App {
                 self.tree.refresh(); // it may be new
                 match then {
                     // There may be more files to ask about.
-                    Some(Then::Exit) => self.guard(Then::Exit),
+                    Some(t @ Then::Exit(_)) => self.guard(t),
                     Some(t) => self.proceed(t),
                     None => {}
                 }

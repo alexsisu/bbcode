@@ -3,30 +3,36 @@ use super::*;
 
 /// What to carry on with once unsaved work has been dealt with.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Then { Exit, New, Close, Run, Debug(Begin) }
+pub enum Then {
+    /// Holds the files whose changes the user gave up on the way out.
+    Exit(Vec<u64>),
+    New, Close, Run, Debug(Begin),
+}
 
 /// What a picker chooses from.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Pick {
     /// Holds the theme to go back to.
     Theme(ThemeName),
-    OpenFile,
+    /// Holds the ids of the files listed.
+    OpenFile(Vec<u64>),
     /// Any file of the project; holds the number of its search.
     File(u64),
 }
 
+/// Dialogs about a file hold its id.
 #[derive(Clone, Debug)]
 pub enum FormKind {
     Info,
     Open,
-    SaveAs(Option<Then>),
+    SaveAs(u64, Option<Then>),
     /// Save over a file that exists (`Some`) or that changed on disk (`None`).
-    Overwrite(Option<PathBuf>, Option<Then>),
-    Unsaved(Then),
+    Overwrite(u64, Option<PathBuf>, Option<Then>),
+    Unsaved(u64, Then),
     StopAndExit,
     Watch,
     /// Offer to download the debugger, then begin.
-    GetDebugpy(Begin),
+    GetDebugpy(u64, Begin),
     /// Offer to download a package.
     Get(&'static Package),
     Find,
@@ -54,14 +60,14 @@ impl App {
     }
 
     pub(super) fn save_as_form(&mut self, then: Option<Then>) {
-        let mut f = Form::new(FormKind::SaveAs(then), "Save as", &["Save", "Cancel"]);
+        let mut f = Form::new(FormKind::SaveAs(self.doc.id, then), "Save as", &["Save", "Cancel"]);
         let name = self.doc.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
         f.fields.push(("Name", Input::new(name)));
         self.form = Some(f);
     }
 
     pub(super) fn overwrite_form(&mut self, what: String, path: Option<PathBuf>, then: Option<Then>) {
-        let mut f = Form::new(FormKind::Overwrite(path, then), "Overwrite?", &["Overwrite", "Cancel"]);
+        let mut f = Form::new(FormKind::Overwrite(self.doc.id, path, then), "Overwrite?", &["Overwrite", "Cancel"]);
         f.body = vec![what];
         f.focus = 1; // the safe choice
         self.form = Some(f);
@@ -70,6 +76,12 @@ impl App {
     /// A dialog button was pressed. The dialog is closed unless put back.
     pub(super) fn submit(&mut self, mut f: Form, button: usize) {
         self.message = None;
+        if let FormKind::SaveAs(id, _) | FormKind::Overwrite(id, ..) | FormKind::Unsaved(id, _) = f.kind {
+            if !self.bring(id) {
+                self.message = Some("That file is not open any more".into());
+                return;
+            }
+        }
         match f.kind.clone() {
             FormKind::Info => {}
             FormKind::StopAndExit => self.quit = true,
@@ -90,7 +102,7 @@ impl App {
                     self.open_path(&std::path::absolute(&path).unwrap_or(path));
                 }
             }
-            FormKind::SaveAs(then) => {
+            FormKind::SaveAs(_, then) => {
                 let typed = f.text(0).trim();
                 let path = resolve(&self.folder(), typed);
                 if typed.is_empty() || path.is_dir() {
@@ -104,17 +116,13 @@ impl App {
                     self.write(Some(&path), then);
                 }
             }
-            FormKind::Overwrite(path, then) => self.write(path.as_deref(), then),
-            FormKind::Unsaved(then) => {
-                if button == 0 {
-                    self.save(Some(then));
-                } else if then == Then::Exit {
-                    self.discarded.push(self.doc.id);
-                    self.guard(then);
-                } else {
-                    self.proceed(then);
-                }
+            FormKind::Overwrite(_, path, then) => self.write(path.as_deref(), then),
+            FormKind::Unsaved(_, then) if button == 0 => self.save(Some(then)),
+            FormKind::Unsaved(id, Then::Exit(mut given_up)) => {
+                given_up.push(id);
+                self.guard(Then::Exit(given_up));
             }
+            FormKind::Unsaved(_, then) => self.proceed(then),
             FormKind::Watch => {
                 let expr = f.text(0).trim().to_string();
                 if !expr.is_empty() {
@@ -127,8 +135,10 @@ impl App {
                     self.show_watches = true;
                 }
             }
-            FormKind::GetDebugpy(begin) => {
-                self.after_install = Some(begin);
+            FormKind::GetDebugpy(id, begin) => {
+                if self.installing.is_none() {
+                    self.after_install = Some((id, begin));
+                }
                 self.download(&DEBUGPY);
             }
             FormKind::Get(p) => self.download(p),
@@ -175,10 +185,7 @@ impl App {
     pub(super) fn outcome(&mut self, o: Outcome) {
         match o {
             Outcome::Stay => {}
-            Outcome::Cancel => {
-                self.form = None;
-                self.discarded.clear();
-            }
+            Outcome::Cancel => self.form = None,
             Outcome::Press(i) => {
                 if let Some(f) = self.form.take() {
                     self.submit(f, i);
@@ -219,7 +226,7 @@ impl App {
             let dir = d.path.as_deref().and_then(Path::parent).map(|p| format!("  {}", p.display()));
             format!("{}{}{}", if d.buffer.modified() { "*" } else { "" }, d.name(), dir.unwrap_or_default())
         }).collect();
-        self.picker = Some(Picker::new(Pick::OpenFile, "Open files", names));
+        self.picker = Some(Picker::new(Pick::OpenFile(self.others.iter().map(|d| d.id).collect()), "Open files", names));
     }
 
     pub(super) fn pick_file(&mut self) {
@@ -232,7 +239,7 @@ impl App {
 
     pub(super) fn picked(&mut self, what: Picked) {
         let Some(p) = &self.picker else { return };
-        match (what, p.kind) {
+        match (what, p.kind.clone()) {
             (Picked::Stay, _) => {}
             // Show each theme as the user moves over it.
             (Picked::Moved, Pick::Theme(_)) => {
@@ -259,9 +266,9 @@ impl App {
                 self.picker = None;
                 self.set_theme(ThemeName::ALL[i]);
             }
-            (Picked::Item(i), Pick::OpenFile) => {
+            (Picked::Item(i), Pick::OpenFile(ids)) => {
                 self.picker = None;
-                self.activate(i);
+                self.bring(ids[i]);
             }
         }
     }

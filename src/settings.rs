@@ -11,10 +11,32 @@ pub struct Settings {
     pub services: Vec<String>,
 }
 
-fn value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
-    let (k, v) = line.split_once('=')?;
-    let v = v.split('#').next()?.trim().trim_matches('"');
-    (k.trim() == key).then_some(v)
+/// Split `key = value  # comment`. Quoted values may contain `#`, and `\"` in double quotes.
+fn parse(line: &str) -> Option<(&str, String)> {
+    let (key, v) = line.split_once('=')?;
+    let v = v.trim();
+    let quote = v.chars().next().filter(|c| matches!(c, '"' | '\''));
+    let Some(q) = quote else { return Some((key.trim(), v.split('#').next()?.trim().into())) };
+    let mut out = String::new();
+    let mut it = v[1..].chars();
+    while let Some(c) = it.next() {
+        match c {
+            c if c == q => break,
+            '\\' if q == '"' => match it.next() {
+                Some(e @ ('"' | '\\')) => out.push(e),
+                other => {
+                    out.push('\\');
+                    out.extend(other);
+                }
+            },
+            c => out.push(c),
+        }
+    }
+    Some((key.trim(), out))
+}
+
+fn value(line: &str, key: &str) -> Option<String> {
+    parse(line).filter(|(k, _)| *k == key).map(|(_, v)| v)
 }
 
 impl Settings {
@@ -26,10 +48,11 @@ impl Settings {
 
     pub fn from_file(file: Option<PathBuf>) -> Self {
         let text = file.as_ref().and_then(|f| fs::read_to_string(f).ok()).unwrap_or_default();
-        let theme = text.lines().find_map(|l| value(l, "theme")).and_then(ThemeName::from_id);
+        let theme = text.lines().find_map(|l| value(l, "theme")).and_then(|v| ThemeName::from_id(&v));
         let services = text.lines()
-            .filter_map(|l| value(l, l.split('=').next()?.trim()).filter(|v| l.trim_start().starts_with("service.") && !v.is_empty()))
-            .map(String::from)
+            .filter_map(parse)
+            .filter(|(k, v)| k.starts_with("service.") && !v.is_empty())
+            .map(|(_, v)| v)
             .collect();
         Settings { file, services, theme: theme.unwrap_or(ThemeName::Terminal) }
     }
@@ -70,4 +93,12 @@ fn settings_keep_other_lines() {
     s.theme = ThemeName::Borland;
     s.save().unwrap();
     assert_eq!(fs::read_to_string(&f).unwrap(), "# mine\ntheme = \"borland\"\nfuture = 1\nservice.x = \"my tool\"\n");
+}
+
+#[test]
+fn quoted_values() {
+    let v = |l| value(l, "k").unwrap();
+    assert_eq!(v(r##"k = "tool --tag '#1' \"a b\"" # note"##), r##"tool --tag '#1' "a b""##);
+    assert_eq!(v(r"k = 'grep \d # x'"), r"grep \d # x");
+    assert_eq!(v("k = plain # note"), "plain");
 }

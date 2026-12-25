@@ -21,6 +21,11 @@ impl App {
     }
 
     pub fn event(&mut self, ev: Event) {
+        self.handle(ev);
+        self.catch_up();
+    }
+
+    fn handle(&mut self, ev: Event) {
         match ev {
             Event::Resize(w, h) => {
                 self.size = Rect::new(0, 0, w, h);
@@ -106,11 +111,12 @@ impl App {
         }
         self.message = None;
         if self.focus == Pane::Editor {
+            let popup = self.completing();
             self.edit_key(k);
             let plain = !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
             match k.code {
                 KeyCode::Char(c) if plain && (c.is_alphanumeric() || c == '_' || c == '.') => self.complete(false),
-                KeyCode::Backspace if plain && self.completing() => self.complete(false),
+                KeyCode::Backspace if plain && popup => self.complete(false),
                 _ => self.completion = None,
             }
         } else if k.code == KeyCode::Esc {
@@ -132,9 +138,14 @@ impl App {
         }
     }
 
+    /// Something is open over the panes. Events must not change the file under it.
+    pub(super) fn overlay(&self) -> bool {
+        self.menu.is_some() || self.form.is_some() || self.picker.is_some()
+    }
+
     /// The running program, if it is what the keyboard is talking to.
     pub(super) fn program(&mut self) -> Option<&mut Runner> {
-        let listening = self.focus == Pane::Output && self.menu.is_none() && self.form.is_none() && self.picker.is_none();
+        let listening = self.focus == Pane::Output && !self.overlay();
         self.runner.as_mut().filter(|r| listening && r.running())
     }
 

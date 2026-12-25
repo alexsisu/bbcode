@@ -16,9 +16,10 @@ pub struct Words;
 
 impl Service for Words {
     fn request(&self, what: Request, at: Arc<Snapshot>, reply: Reply) {
-        if what == Request::Complete {
-            thread::spawn(move || reply.send(Answer::Items(words(&at))));
-        }
+        thread::spawn(move || reply.send(match what {
+            Request::Complete => Answer::Items(words(&at)),
+            Request::Definition => Answer::Unsupported,
+        }));
     }
 }
 

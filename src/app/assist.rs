@@ -4,6 +4,7 @@ use super::*;
 /// Suggestions for the word that starts at `start`.
 pub struct Completion {
     id: u64,
+    doc: u64,
     start: Pos,
     prefix: String,
     /// Best service first.
@@ -12,6 +13,16 @@ pub struct Completion {
     pub selected: usize,
     /// The user has moved in the list, so Enter means "this one".
     moved: bool,
+}
+
+/// A definition being looked for, and where the user was when asking.
+pub struct Lookup {
+    pub id: u64,
+    from: (u64, u64, Pos),
+    /// Services that have not answered yet.
+    waiting: usize,
+    /// Best service that could not work, and why.
+    failed: Option<(usize, String)>,
 }
 
 const POPUP_ROWS: u16 = 8;
@@ -46,6 +57,7 @@ impl App {
     /// Smart service first, then the user's own, then plain words.
     pub fn start_services(&mut self) {
         self.services.clear();
+        self.lookup = None; // its answers will not come
         if let Ok(py) = find_python(&self.tree.root) {
             self.services.push(Box::new(Process::jedi(py.exe, JEDI.installed())));
         }
@@ -81,7 +93,7 @@ impl App {
             !w.is_empty() && w.chars().all(|c| c.is_ascii_digit())
         });
         let start = pos(c.line, start);
-        if let Some(p) = self.completion.as_mut().filter(|p| p.start == start && prefix.starts_with(&p.prefix)) {
+        if let Some(p) = self.completion.as_mut().filter(|p| p.doc == self.doc.id && p.start == start && prefix.starts_with(&p.prefix)) {
             p.prefix = prefix;
             return p.filter();
         }
@@ -102,12 +114,18 @@ impl App {
         }
         let id = self.ask(Request::Complete);
         self.completion =
-            Some(Completion { id, start, prefix, items: vec![], shown: vec![], selected: 0, moved: false });
+            Some(Completion { id, doc: self.doc.id, start, prefix, items: vec![], shown: vec![], selected: 0, moved: false });
     }
 
     pub(super) fn definition(&mut self) {
         self.message = Some("Looking for the definition...".into());
-        self.definition_id = self.ask(Request::Definition);
+        let id = self.ask(Request::Definition);
+        self.lookup = Some(Lookup { id, from: self.whereabouts(), waiting: self.services.len(), failed: None });
+    }
+
+    /// Changes when the user edits, moves the cursor or goes to another file.
+    fn whereabouts(&self) -> (u64, u64, Pos) {
+        (self.doc.id, self.doc.buffer.revision(), self.doc.buffer.cursor)
     }
 
     pub(super) fn answer(&mut self, id: u64, rank: usize, answer: Answer) {
@@ -123,32 +141,66 @@ impl App {
                     }
                 }
             }
-            Answer::Place(Some((path, line))) if id == self.definition_id => {
-                self.definition_id = 0; // the first answer wins
-                self.message = None;
-                let path = self.doc.path.clone().filter(|p| same_file(p, &path)).unwrap_or(path);
-                if self.open_path(&path) {
-                    self.doc.buffer.goto_line(line);
-                    self.doc.buffer.go(Move::Home, false); // to the code
-                    self.follow = true;
-                }
-            }
-            Answer::Place(None) if id == self.definition_id => self.message = Some("No definition found".into()),
-            Answer::Unavailable(_) if id == self.definition_id => {
-                self.message = Some("Go to definition needs Options > Smart Python".into());
-            }
-            _ => {}
+            other => self.located(id, rank, other),
         }
+    }
+
+    fn located(&mut self, id: u64, rank: usize, answer: Answer) {
+        let here = self.whereabouts();
+        let Some(l) = self.lookup.as_mut().filter(|l| l.id == id) else { return };
+        // The user has gone on to something else: say it, but do not move the text.
+        let moved = l.from != here;
+        if let Answer::Place(Some((path, line))) = answer {
+            self.lookup = None; // the first place wins
+            let path = self.doc.path.clone().filter(|p| same_file(p, &path)).unwrap_or(path);
+            if moved || self.overlay() {
+                self.message = Some(format!("Defined in {}, line {line}", file_name(&path)));
+            } else if self.open_path(&path) {
+                self.message = None;
+                self.doc.buffer.goto_line(line);
+                self.doc.buffer.go(Move::Home, false); // to the code
+                self.follow = true;
+            }
+            return;
+        }
+        if let Answer::Unavailable(why) = answer {
+            if l.failed.as_ref().is_none_or(|(r, _)| rank < *r) {
+                l.failed = Some((rank, why));
+            }
+        }
+        l.waiting = l.waiting.saturating_sub(1);
+        if l.waiting == 0 {
+            let failed = l.failed.take();
+            self.lookup = None;
+            if !moved {
+                self.message = Some(match failed {
+                    Some((_, why)) => format!("No definition found: {why}"),
+                    None => "No definition found".into(),
+                });
+            }
+        }
+    }
+
+    /// The popup, if it still belongs to the word at the cursor. Debugger stops and
+    /// other events can move the cursor or change the file under it.
+    fn live(&self) -> Option<&Completion> {
+        let p = self.completion.as_ref().filter(|p| p.doc == self.doc.id && !p.shown.is_empty())?;
+        let c = self.doc.buffer.cursor;
+        let typed = self.doc.buffer.lines()[c.line].get(p.start.col..c.col);
+        (c.line == p.start.line && typed == Some(p.prefix.as_str())).then_some(p)
     }
 
     /// Whether there is a popup on screen.
     pub(super) fn completing(&self) -> bool {
-        self.completion.as_ref().is_some_and(|p| !p.shown.is_empty())
+        self.live().is_some()
     }
 
     /// Keys the popup takes for itself; all others go on to the editor.
     pub(super) fn completion_key(&mut self, k: KeyEvent) -> bool {
-        let Some(p) = self.completion.as_mut().filter(|p| !p.shown.is_empty()) else { return false };
+        if !self.completing() {
+            return false;
+        }
+        let Some(p) = &mut self.completion else { return false };
         let last = p.shown.len() - 1;
         let step = match k.code {
             KeyCode::Up => -1,
@@ -179,6 +231,9 @@ impl App {
     }
 
     pub(super) fn accept(&mut self, row: Option<usize>) {
+        if !self.completing() {
+            return;
+        }
         let Some(p) = self.completion.take() else { return };
         let Some(&i) = p.shown.get(row.unwrap_or(p.selected)) else { return };
         let end = self.doc.buffer.cursor;
@@ -188,7 +243,7 @@ impl App {
 
     /// Where the popup goes: under the word, or above it near the bottom.
     pub fn popup_rect(&self) -> Option<Rect> {
-        let p = self.completion.as_ref().filter(|p| !p.shown.is_empty())?;
+        let p = self.live()?;
         let text = self.text_rect()?;
         let (top, left) = self.doc.scroll;
         let y = text.y + u16::try_from(p.start.line.checked_sub(top)?).ok()?;

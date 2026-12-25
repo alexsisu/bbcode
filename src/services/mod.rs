@@ -41,6 +41,8 @@ pub enum Answer {
     Items(Vec<Item>),
     /// File and line, counting from 1.
     Place(Option<(PathBuf, usize)>),
+    /// This service does not answer that kind of request.
+    Unsupported,
     /// The service cannot work, and why.
     Unavailable(String),
 }
@@ -57,6 +59,7 @@ impl Reply {
 
 pub trait Service {
     /// Must return at once and reply from another thread: the caller is the thread that
-    /// receives the replies. Requests it does not know are to be ignored.
+    /// receives the replies. Every request gets exactly one reply, unless a newer request of
+    /// the same kind has replaced it. Replies may be late; the app drops those it outgrew.
     fn request(&self, what: Request, at: Arc<Snapshot>, reply: Reply);
 }

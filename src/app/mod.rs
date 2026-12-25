@@ -44,7 +44,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use assist::Completion;
+use assist::{Completion, Lookup};
+use debug::Later;
 pub use dialogs::{Form, FormKind, Pick, Then};
 pub use layout::MIN_SIZE;
 
@@ -66,8 +67,6 @@ pub struct App {
     pub doc: Document,
     /// Other open files, most recently used first.
     others: Vec<Document>,
-    /// While leaving: files whose changes the user gave up.
-    discarded: Vec<u64>,
     pub picker: Option<Picker<Pick>>,
     pub tree: Tree,
     pub show_navigator: bool,
@@ -81,13 +80,15 @@ pub struct App {
     pub debugpy: Option<PathBuf>,
     /// The package being downloaded.
     installing: Option<&'static Package>,
-    after_install: Option<Begin>,
+    /// The file to debug after that, and how.
+    after_install: Option<(u64, Begin)>,
     services: Vec<Box<dyn Service>>,
     requests: u64,
-    definition_id: u64,
+    lookup: Option<Lookup>,
     pub completion: Option<Completion>,
     /// When to decide that a resumed program is not about to stop again.
     settle: Option<Instant>,
+    later: Option<Later>,
     /// Breakpoints of files that have been closed.
     closed_breakpoints: Breakpoints,
     /// Expression and last value.
@@ -118,11 +119,11 @@ impl App {
         };
         Ok(App {
             size, theme: Theme::new(settings.theme, truecolor), settings, focus: Pane::Editor, zoomed: false, show_watches: true, menu: None, form: None,
-            message: None, doc, others: vec![], discarded: vec![], picker: None,
+            message: None, doc, others: vec![], picker: None,
             tree: Tree::new(root), show_navigator: false, search_files: None, searches: 0, highlight: Highlighter::new()?, clipboard,
-            debugger: None, debugpy: DEBUGPY.installed(), installing: None, services: vec![], requests: 0, definition_id: 0,
+            debugger: None, debugpy: DEBUGPY.installed(), installing: None, services: vec![], requests: 0, lookup: None,
             completion: None, after_install: None,
-            settle: None, closed_breakpoints: Breakpoints::new(), watches: vec![], side_row: 0, side_scroll: 0,
+            settle: None, later: None, closed_breakpoints: Breakpoints::new(), watches: vec![], side_row: 0, side_scroll: 0,
             runner: None, error: None, error_mark: None, runs: 0, tx,
             search: Default::default(), follow: true, last_click: None, selecting: false, quit: false,
         })
@@ -180,7 +181,7 @@ impl App {
         }
         let buf = &mut self.doc.buffer;
         match cmd {
-            Cmd::Exit => self.guard(Then::Exit),
+            Cmd::Exit => self.guard(Then::Exit(vec![])),
             Cmd::New => self.proceed(Then::New),
             Cmd::Close => self.guard(Then::Close),
             Cmd::OpenFiles => self.pick_open_file(),
@@ -343,7 +344,7 @@ impl App {
             }
             Msg::Installed(what, r) => {
                 self.installing = None;
-                let begin = self.after_install.take();
+                let after = self.after_install.take();
                 match r {
                     Err(e) => self.message = Some(format!("Download failed: {e}")),
                     Ok(_) if JEDI.is(what) => {
@@ -352,9 +353,10 @@ impl App {
                     }
                     Ok(dir) => {
                         self.debugpy = Some(dir);
-                        self.message = Some("The debugger is ready".into());
-                        if let Some(b) = begin.filter(|_| self.form.is_none() && !self.busy()) {
-                            self.begin(Then::Debug(b));
+                        // Carry on only if the user is still where they asked for it.
+                        match after.filter(|(id, _)| *id == self.doc.id && !self.overlay() && !self.busy()) {
+                            Some((_, b)) => self.begin(Then::Debug(b)),
+                            None => self.message = Some("The debugger is ready".into()),
                         }
                     }
                 }
