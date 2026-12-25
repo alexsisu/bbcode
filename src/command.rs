@@ -7,23 +7,12 @@ pub enum Cmd {
     Undo, Redo, Cut, Copy, Paste, SelectAll,
     Find, FindNext, Replace, GotoLine,
     Run, Stop, UserScreen, GotoError,
-    RunToCursor, StepInto, StepOver, ToggleBreakpoint, AddWatch,
+    RunToCursor, StepInto, StepOver, StepOut, Pause, ToggleBreakpoint, ClearBreakpoints, AddWatch,
     Menu, NextPane, Zoom, ToggleWatches,
     Keys, About,
 }
 
 impl Cmd {
-    /// What still has to be built before this command works, if anything.
-    pub fn pending(self) -> Option<&'static str> {
-        use Cmd::*;
-        match self {
-            RunToCursor | StepInto | StepOver | ToggleBreakpoint | AddWatch => {
-                Some("milestone 4, the debugger")
-            }
-            _ => None,
-        }
-    }
-
     /// Changes or copies text, so its key only counts while the editor has the focus.
     pub fn edits(self) -> bool {
         use Cmd::*;
@@ -40,13 +29,15 @@ impl Cmd {
                 _ => return None,
             },
             (KeyModifiers::CONTROL, KeyCode::F(2)) => Stop,
+            (KeyModifiers::SHIFT, KeyCode::F(8)) => StepOut,
+            (KeyModifiers::CONTROL, KeyCode::F(7)) => AddWatch,
             (KeyModifiers::ALT, KeyCode::F(3)) => Close,
             (KeyModifiers::ALT, KeyCode::F(5)) => UserScreen,
             (KeyModifiers::ALT, KeyCode::Char('x')) => Exit,
             (KeyModifiers::CONTROL, KeyCode::Char(c)) => match c {
                 'q' => Exit, 's' => Save, 'n' => New, 'o' => Open,
                 'z' => Undo, 'y' => Redo, 'x' => Cut, 'c' => Copy, 'v' => Paste, 'a' => SelectAll,
-                'f' => Find, 'l' => FindNext, 'r' => Replace, 'g' => GotoLine, 'e' => GotoError,
+                'f' => Find, 'l' => FindNext, 'r' => Replace, 'g' => GotoLine, 'e' => GotoError, 'w' => AddWatch,
                 _ => return None,
             },
             _ => return None,
@@ -108,10 +99,13 @@ pub const MENUS: &[Menu] = &[
     Menu { title: "Debug", items: &[
         item("Step &into", "F7", Cmd::StepInto),
         item("Step &over", "F8", Cmd::StepOver),
+        item("Step o&ut", "Shift+F8", Cmd::StepOut),
         item("Run to &cursor", "F4", Cmd::RunToCursor),
+        item("&Pause", "", Cmd::Pause),
         SEP,
         item("Toggle &breakpoint", "F9", Cmd::ToggleBreakpoint),
-        item("Add &watch...", "", Cmd::AddWatch),
+        item("C&lear breakpoints", "", Cmd::ClearBreakpoints),
+        item("Add &watch...", "Ctrl+W", Cmd::AddWatch),
     ]},
     Menu { title: "Options", items: &[
         item("&Next pane", "F6", Cmd::NextPane),

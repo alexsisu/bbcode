@@ -73,8 +73,7 @@ pub fn draw(f: &mut Frame, app: &App, t: Theme) {
         cursor = editor(buf, r, app, t).filter(|_| app.focus == Pane::Editor && app.menu.is_none());
     }
     if let Some(r) = l.watches {
-        let inner = window(buf, r, "Watches", app, Pane::Watches, t);
-        buf.set_stringn(inner.x + 1, inner.y, "No watches", inner.width as usize - 1, on(t.black(), t.cyan()));
+        side_pane(buf, r, app, t);
     }
     if let Some(r) = l.output {
         cursor = cursor.or(output(buf, r, app, t));
@@ -89,6 +88,20 @@ pub fn draw(f: &mut Frame, app: &App, t: Theme) {
     }
     if let Some(p) = cursor {
         f.set_cursor_position(p);
+    }
+}
+
+/// Watches, variables and the call stack.
+fn side_pane(buf: &mut Buffer, r: Rect, app: &App, t: Theme) {
+    let title = if app.debugger.is_some() { "Debug" } else { "Watches" };
+    let inner = window(buf, r, title, app, Pane::Watches, t);
+    let base = on(t.black(), t.cyan());
+    let rows = app.side_rows();
+    for (i, y) in (app.side_scroll..rows.len()).zip(inner.y..inner.bottom()) {
+        let style = if app.focus == Pane::Watches && i == app.side_row { on(t.white(), t.green()) } else { base };
+        buf.set_string(inner.x, y, " ".repeat(inner.width as usize), style);
+        let style = if rows[i].1 { style.add_modifier(Modifier::BOLD) } else { style };
+        buf.set_stringn(inner.x, y, &rows[i].2, inner.width as usize, style);
     }
 }
 
@@ -137,6 +150,7 @@ fn output(buf: &mut Buffer, r: Rect, app: &App, t: Theme) -> Option<Position> {
 fn editor(buf: &mut Buffer, r: Rect, app: &App, t: Theme) -> Option<Position> {
     let doc = &app.doc;
     let name: String = doc.name().chars().map(|c| if c.is_control() { '·' } else { c }).collect();
+    let name = if app.stale() { format!("{name} (changed since start)") } else { name };
     let inner = window(buf, r, &name, app, Pane::Editor, t);
     let area = app.text_rect()?;
     let (top, left) = doc.scroll;
@@ -146,13 +160,23 @@ fn editor(buf: &mut Buffer, r: Rect, app: &App, t: Theme) -> Option<Position> {
     for (y, (n, text)) in doc.buffer.lines().iter().enumerate().skip(top).take(area.height as usize).enumerate() {
         let y = area.y + y as u16;
         buf.set_string(inner.x, y, format!("{:>digits$}", n + 1), on(t.gray(), t.blue()));
-        let failed = app.error_line() == Some(n);
-        if failed {
-            buf.set_style(Rect::new(inner.x, y, inner.width, 1), on(t.white(), t.red()));
+        let stop = doc.buffer.breakpoints().contains(&n);
+        // One colour for the whole line: where execution is, a breakpoint, or the failed line.
+        let bar = if app.exec_line() == Some(n) {
+            Some(on(t.black(), t.cyan()))
+        } else if stop || app.error_line() == Some(n) {
+            Some(on(t.white(), t.red()))
+        } else {
+            None
+        };
+        if let Some(bar) = bar {
+            buf.set_style(Rect::new(inner.x, y, inner.width, 1), bar);
         }
+        let mark = if app.exec_line() == Some(n) { "►" } else if stop { "●" } else { " " };
+        buf.set_string(inner.x + digits as u16, y, mark, bar.unwrap_or(on(t.gray(), t.blue())));
         let style = |byte: usize| {
-            if failed {
-                return on(t.white(), t.red());
+            if let Some(bar) = bar {
+                return bar;
             }
             if selection.is_some_and(|(a, b)| a <= pos(n, byte) && pos(n, byte) < b) {
                 return on(t.blue(), t.gray());
@@ -273,13 +297,12 @@ fn drop_down(buf: &mut Buffer, app: &App, m: usize, selected: usize, t: Theme) {
         if y + 1 >= r.bottom() {
             break;
         }
-        let Some(cmd) = it.cmd else {
+        if it.cmd.is_none() {
             buf.set_string(r.x, y, format!("├{}┤", "─".repeat(r.width as usize - 2)), base);
             continue;
-        };
+        }
         let bg = if i == selected { t.green() } else { t.gray() };
-        let fg = if cmd.pending().is_some() { t.dark() } else { t.black() };
-        let style = on(fg, bg);
+        let style = on(t.black(), bg);
         buf.set_string(r.x + 1, y, " ".repeat(r.width as usize - 2), style);
         let mut x = r.x + 2;
         let mut hot = false;
@@ -288,7 +311,7 @@ fn drop_down(buf: &mut Buffer, app: &App, m: usize, selected: usize, t: Theme) {
                 hot = true;
                 continue;
             }
-            let s = if hot && cmd.pending().is_none() { on(t.red(), bg) } else { style };
+            let s = if hot { on(t.red(), bg) } else { style };
             buf.set_string(x, y, c.to_string(), s);
             hot = false;
             x += 1;

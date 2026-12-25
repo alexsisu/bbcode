@@ -1,4 +1,5 @@
 //! Dialog boxes: optional text, input fields, a file list, a checkbox and buttons.
+use crate::debugger::Begin;
 use ratatui::{
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
     layout::{Position, Rect},
@@ -9,7 +10,7 @@ use unicode_width::UnicodeWidthStr;
 
 /// What to carry on with once unsaved work has been dealt with.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Then { Exit, New, Open(PathBuf), OpenAt(PathBuf, usize), Run }
+pub enum Then { Exit, New, Open(PathBuf), OpenAt(PathBuf, usize), Run, Debug(Begin) }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum FormKind {
@@ -20,6 +21,9 @@ pub enum FormKind {
     Overwrite(Option<PathBuf>, Option<Then>),
     Unsaved(Then),
     StopAndExit,
+    Watch,
+    /// Offer to download the debugger, then begin.
+    GetDebugpy(Begin),
     Find,
     Replace,
     Goto,

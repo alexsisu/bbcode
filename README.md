@@ -13,13 +13,14 @@ Keys: F1 lists them, F10 opens the menu. On a Mac you may need fn+F-key.
 - [x] 1. Shell: menus, panes, mouse, theme, terminal restore
 - [x] 2. Editor: open/save, selection, clipboard, undo, search, highlighting
 - [x] 3. Run: interactive output, stop, `.venv` detection, traceback jump
-- [ ] 4. Debug: breakpoints, stepping, variables, call stack, watches
+- [x] 4. Debug: breakpoints, stepping, variables, call stack, watches
 - [ ] 5. Polish: multiple files, ruff, config, Homebrew
 
-## Notes for the next milestones
+## Notes
 
-- All text changes go through `Buffer::splice`; breakpoints must be shifted there.
-- The debugger runs the saved file, so "modified since run" has to be visible.
+- All text changes go through `Buffer::splice`, which also moves breakpoints.
+- debugpy is downloaded on first use, after asking, to `~/.local/share/bibi`.
+- The debugger tests need `spike/debugpy/.venv` (see its README) and are skipped without it.
 - While a program runs with the output pane focused, it gets every key except F-keys, Alt+menu
   letters and Ctrl+Q. Ctrl+C interrupts it.
 - Programs start in the script's folder, with the nearest `.venv` or `venv` above it, then

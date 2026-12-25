@@ -1,4 +1,5 @@
 //! Text being edited: lines, cursor, selection and undo. Knows nothing about files or drawing.
+use std::collections::BTreeSet;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -40,6 +41,8 @@ pub struct Buffer {
     saved: Option<usize>,
     coalesce: bool,
     revision: u64,
+    /// Lines with a breakpoint; they move as lines are added and removed above.
+    breakpoints: BTreeSet<usize>,
     indent: String,
 }
 
@@ -104,7 +107,7 @@ impl Buffer {
         };
         Buffer {
             lines, cursor: Pos::default(), anchor: None, goal: None, undo: vec![], redo: vec![],
-            saved: Some(0), coalesce: false, revision: 0, indent,
+            saved: Some(0), coalesce: false, revision: 0, breakpoints: BTreeSet::new(), indent,
         }
     }
 
@@ -116,6 +119,47 @@ impl Buffer {
     pub fn mark_saved(&mut self) {
         self.saved = Some(self.undo.len());
         self.coalesce = false;
+    }
+
+    pub fn breakpoints(&self) -> &BTreeSet<usize> { &self.breakpoints }
+    pub fn set_breakpoints(&mut self, lines: BTreeSet<usize>) {
+        self.breakpoints = lines.into_iter().filter(|l| *l < self.lines.len()).collect();
+    }
+
+    /// False if the line has no code to stop at.
+    pub fn toggle_breakpoint(&mut self, line: usize) -> bool {
+        if self.breakpoints.remove(&line) {
+            return true;
+        }
+        let code = self.lines[line].trim();
+        let ok = !code.is_empty() && !code.starts_with('#');
+        if ok {
+            self.breakpoints.insert(line);
+        }
+        ok
+    }
+
+    /// Lines `a..=b` are about to become `a..=a + added`.
+    fn move_breakpoints(&mut self, a: Pos, b: Pos, added: usize) {
+        let removed = b.line - a.line;
+        if self.breakpoints.is_empty() || (removed == 0 && added == 0) {
+            return;
+        }
+        let head_blank = self.lines[a.line][..a.col].trim().is_empty();
+        let tail_blank = self.lines[b.line][b.col..].trim().is_empty();
+        self.breakpoints = self.breakpoints.iter().filter_map(|&l| {
+            if l < a.line {
+                Some(l)
+            } else if l > b.line {
+                Some(l - removed + added)
+            } else if l == b.line && head_blank && !tail_blank {
+                Some(a.line + added) // its code moved with the text after the change
+            } else if l == a.line && !head_blank {
+                Some(l)
+            } else {
+                None // the code it was on is gone
+            }
+        }).collect();
     }
 
     fn line(&self) -> &str { &self.lines[self.cursor.line] }
@@ -152,6 +196,12 @@ impl Buffer {
         self.select(pos(p.line, start), pos(p.line, end));
     }
 
+    pub fn word_at_cursor(&self) -> Option<String> {
+        let mut b = Buffer::new(self.line());
+        b.select_word(pos(0, self.cursor.col));
+        b.selected_text()
+    }
+
     fn slice(&self, a: Pos, b: Pos) -> String {
         if a.line == b.line {
             return self.lines[a.line][a.col..b.col].into();
@@ -178,6 +228,7 @@ impl Buffer {
         let last = new.len() - 1;
         let end = pos(a.line + last, new[last].len());
         new[last].push_str(tail);
+        self.move_breakpoints(a, b, last);
         self.lines.splice(a.line..=b.line, new);
         self.revision += 1;
         (removed, end)
@@ -559,6 +610,26 @@ mod tests {
         typed(&mut b, "xyz"); // same depth as the save, different text
         assert!(b.modified());
         assert!(!b.redo());
+    }
+
+    #[test]
+    fn breakpoints_follow_their_code() {
+        let mut b = Buffer::new("a\nb\n    c\nd\n\n# x");
+        for l in 1..4 { assert!(b.toggle_breakpoint(l)); }
+        assert!(!b.toggle_breakpoint(4) && !b.toggle_breakpoint(5));
+        let at = |b: &Buffer| b.breakpoints().iter().copied().collect::<Vec<_>>();
+        b.jump(pos(1, 0));
+        b.newline(); // pushes b down
+        assert_eq!(at(&b), [2, 3, 4]);
+        b.jump(pos(2, 1));
+        b.newline(); // after b: b stays, the rest moves
+        assert_eq!(at(&b), [2, 4, 5]);
+        b.undo();
+        b.undo();
+        assert_eq!(at(&b), [1, 2, 3]);
+        b.select(pos(1, 0), pos(2, 0));
+        b.delete(); // line b is gone
+        assert_eq!((b.text().as_str(), at(&b)), ("a\n    c\nd\n\n# x", vec![1, 2]));
     }
 
     #[test]

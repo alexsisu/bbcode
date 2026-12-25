@@ -117,13 +117,6 @@ fn panes_focus_zoom_and_user_screen() {
     assert_eq!(a.focus, Pane::Editor);
 }
 
-#[test]
-fn unbuilt_commands_say_so() {
-    let mut a = app(80, 24);
-    key(&mut a, KeyCode::F(9));
-    assert!(screen(&mut a).contains("Not built yet: comes with milestone 4"));
-}
-
 fn ctrl(a: &mut App, c: char) {
     a.event(Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)));
 }
@@ -284,14 +277,17 @@ struct Run { a: App, rx: Receiver<Msg>, dir: tempfile::TempDir }
 
 impl Run {
     fn new(src: &str) -> Run {
+        let mut r = Run::idle(src);
+        key(&mut r.a, KeyCode::F(5));
+        r
+    }
+    fn idle(src: &str) -> Run {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("prog.py");
         std::fs::write(&p, src).unwrap();
         let (tx, rx) = sync_channel(64);
         let a = App::new(Rect::new(0, 0, 80, 24), Some(&p), Clipboard::private(), tx).unwrap();
-        let mut r = Run { a, rx, dir };
-        key(&mut r.a, KeyCode::F(5));
-        r
+        Run { a, rx, dir }
     }
     /// Feed messages until the screen satisfies `ok`.
     /// Returns the program's own output, not the source code that is also on screen.
@@ -299,15 +295,17 @@ impl Run {
         let end = Instant::now() + Duration::from_secs(10);
         loop {
             screen(&mut self.a);
-            let s = self.a.runner.as_ref().unwrap().screen().contents();
+            let s = self.a.runner.as_ref().map(|r| r.screen().contents()).unwrap_or_default();
             if ok(&self.a, &s) {
                 return s;
             }
             assert!(Instant::now() < end, "never saw {what}:\n{s}\n{:?}", self.a.message);
             match self.rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(Msg::Output(id, b)) => self.a.output(id, &b),
-                Ok(Msg::Exited(id, s)) => self.a.exited(id, s),
-                _ => {}
+                Ok(m) => self.a.message(m),
+                Err(_) => {}
+            }
+            if self.a.deadline().is_some_and(|t| t <= Instant::now()) {
+                self.a.tick();
             }
         }
     }
@@ -418,4 +416,167 @@ fn clicking_a_traceback_line_goes_there() {
     let y = s.lines().position(|l| l.contains("File \"")).unwrap() as u16;
     mouse(&mut r.a, DOWN, 5, y);
     assert_eq!((r.a.focus, r.a.doc.buffer.cursor.line), (Pane::Editor, 2));
+}
+
+// ---- debugging with the real debugpy ----
+
+/// Uses the copy in the spike's environment; without it these tests only say so.
+fn debug(src: &str) -> Option<Run> {
+    let lib = concat!(env!("CARGO_MANIFEST_DIR"), "/spike/debugpy/.venv/lib");
+    let found = std::fs::read_dir(lib).ok().into_iter().flatten().flatten()
+        .map(|e| e.path().join("site-packages")).find(|p| p.join("debugpy/adapter").is_dir());
+    if found.is_none() {
+        eprintln!("SKIPPED: no debugpy in {lib}, see spike/debugpy/README.md");
+    }
+    let mut r = Run::idle(src);
+    r.a.debugpy = Some(found?);
+    Some(r)
+}
+
+impl Run {
+    fn side(&self) -> String {
+        self.a.side_rows().into_iter().map(|r| r.2 + "\n").collect()
+    }
+    /// Wait until paused at this line (from 1) with variables loaded.
+    fn paused_at(&mut self, line: usize) {
+        self.until(&format!("pause at {line}"), |a, _| {
+            a.paused() && a.exec_line() == Some(line - 1) && !a.debugger.as_ref().unwrap().frames.is_empty()
+        });
+        assert_eq!((self.a.focus, self.a.doc.buffer.cursor.line), (Pane::Editor, line - 1));
+    }
+    fn side_shows(&mut self, text: &str) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !self.side().contains(text) {
+            assert!(Instant::now() < end, "side pane never showed {text:?}:\n{}", self.side());
+            if let Ok(m) = self.rx.recv_timeout(Duration::from_millis(100)) { self.a.message(m) }
+        }
+    }
+    fn select_side(&mut self, text: &str) {
+        self.a.focus = Pane::Watches;
+        self.a.side_row = self.a.side_rows().iter().position(|r| r.2.contains(text)).unwrap();
+    }
+}
+
+const PROG: &str = "def add(a, b):\n    t = a + b\n    return t\n\nname = input('who? ')\nbox = {'k': [1, 2]}\nx = add(2, 3)\nprint(name, x)\n";
+
+#[test]
+fn debug_step_watch_and_input() {
+    let Some(mut r) = debug(PROG) else { return };
+    key(&mut r.a, KeyCode::F(8));
+    r.paused_at(1);
+    key(&mut r.a, KeyCode::F(8));
+    r.paused_at(5);
+    key(&mut r.a, KeyCode::F(8)); // over input(): the keyboard moves to the program
+    r.until("focus on output", |a, s| a.focus == Pane::Output && s.contains("who?"));
+    typed(&mut r.a, "Ana\n");
+    r.paused_at(6);
+    key(&mut r.a, KeyCode::F(8));
+    r.paused_at(7);
+    r.side_shows("box = {'k': [1, 2]}");
+    r.select_side("box =");
+    key(&mut r.a, KeyCode::Enter);
+    r.side_shows("'k' = [1, 2]");
+    key(&mut r.a, KeyCode::F(7));
+    r.paused_at(2);
+    r.side_shows("b = 3");
+    r.side_shows("►add :2");
+    ctrl(&mut r.a, 'w');
+    typed(&mut r.a, "a * 100 + b\n");
+    r.side_shows("a * 100 + b = 203");
+    assert!(screen(&mut r.a).contains("Call stack"));
+    r.select_side("<module> :7"); // look at the caller
+    key(&mut r.a, KeyCode::Enter);
+    r.side_shows("name = 'Ana'");
+    r.side_shows("a * 100 + b = (");
+    assert_eq!(r.a.exec_line(), Some(6));
+    r.a.run(Cmd::StepOut);
+    r.paused_at(7);
+    key(&mut r.a, KeyCode::F(5));
+    assert!(r.ends().contains("Ana 5"));
+    assert!(r.a.debugger.is_none() && r.a.exec_line().is_none());
+}
+
+#[test]
+fn debug_breakpoints_and_run_to_cursor() {
+    let Some(mut r) = debug("for i in range(3):\n    y = i * 2\n    print(y)\nprint('end')\n") else { return };
+    r.a.doc.buffer.goto_line(2);
+    key(&mut r.a, KeyCode::F(9));
+    key(&mut r.a, KeyCode::F(5)); // a plain run stops at breakpoints
+    r.paused_at(2);
+    r.side_shows("i = 0");
+    key(&mut r.a, KeyCode::F(5));
+    r.side_shows("i = 1");
+    r.paused_at(2);
+    key(&mut r.a, KeyCode::F(9)); // off again, while debugging
+    assert!(r.a.doc.buffer.breakpoints().is_empty());
+    r.a.doc.buffer.goto_line(4);
+    key(&mut r.a, KeyCode::F(4));
+    r.paused_at(4);
+    typed(&mut r.a, "#");
+    assert!(screen(&mut r.a).contains("changed since start"));
+    r.a.run(Cmd::Stop);
+    r.ends();
+    assert!(r.a.message.as_ref().unwrap().contains("stopped: by you"), "{:?}", r.a.message);
+}
+
+#[test]
+fn debug_other_file_and_exception() {
+    let Some(mut r) = debug("import helper\nhelper.go(0)\n") else { return };
+    std::fs::write(r.dir.path().join("helper.py"), "def go(n):\n    return 1 / n\n").unwrap();
+    r.a.doc.buffer.goto_line(2);
+    key(&mut r.a, KeyCode::F(4));
+    r.paused_at(2);
+    key(&mut r.a, KeyCode::F(7));
+    r.until("helper.py", |a, _| a.doc.name() == "helper.py" && a.paused());
+    r.paused_at(2);
+    key(&mut r.a, KeyCode::F(5));
+    r.until("exception", |a, _| a.message.as_ref().is_some_and(|m| m.contains("ZeroDivisionError: division by zero. F5")));
+    key(&mut r.a, KeyCode::F(5));
+    r.ends();
+    assert_eq!(r.a.doc.name(), "prog.py", "back to the script");
+    assert!(r.a.message.as_ref().unwrap().starts_with("helper.py line 2: ZeroDivisionError"), "{:?}", r.a.message);
+}
+
+#[test]
+fn debug_pause_exit_code_and_stop_kills() {
+    let Some(mut r) = debug("import sys\nsys.exit(4)\n") else { return };
+    r.a.run(Cmd::StepInto);
+    r.paused_at(1);
+    key(&mut r.a, KeyCode::F(5));
+    r.ends();
+    assert!(r.a.message.as_ref().unwrap().contains("exit code 4"), "{:?}", r.a.message);
+
+    let Some(mut r) = debug("import os, time\nprint('pid', os.getpid(), flush=True)\nn = 0\nwhile True:\n    n += 1\n    time.sleep(0.01)\n") else { return };
+    r.a.doc.buffer.toggle_breakpoint(2);
+    key(&mut r.a, KeyCode::F(5));
+    r.paused_at(3);
+    let out = r.shows("pid ");
+    let pid: i32 = out.split("pid ").nth(1).unwrap().split_whitespace().next().unwrap().parse().unwrap();
+    key(&mut r.a, KeyCode::F(5));
+    r.until("running", |a, _| a.focus == Pane::Output);
+    r.a.run(Cmd::Pause);
+    r.until("pause", |a, _| a.paused() && a.exec_line().is_some_and(|l| l >= 3));
+    drop(r); // closing the IDE must not leave the program behind
+    std::thread::sleep(Duration::from_millis(200));
+    assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "program survived");
+}
+
+#[test]
+fn debugger_is_offered_not_fetched() {
+    let mut r = Run::idle("x = 1\n");
+    r.a.debugpy = None;
+    key(&mut r.a, KeyCode::F(8));
+    assert_eq!(title(&r.a), "Debugger");
+    key(&mut r.a, KeyCode::Esc);
+    assert!(r.a.form.is_none() && r.a.debugger.is_none() && r.a.runner.is_none());
+}
+
+#[test]
+fn gutter_click_sets_breakpoint() {
+    let mut r = Run::idle("x = 1\ny = 2\n");
+    screen(&mut r.a);
+    let t = r.a.text_rect().unwrap();
+    mouse(&mut r.a, DOWN, t.x - 3, t.y + 1);
+    assert!(r.a.doc.buffer.breakpoints().contains(&1));
+    assert!(screen(&mut r.a).contains("2● y = 2"));
 }

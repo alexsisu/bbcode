@@ -2,6 +2,7 @@ mod app;
 mod buffer;
 mod clipboard;
 mod command;
+mod debugger;
 mod document;
 mod form;
 mod highlight;
@@ -32,14 +33,14 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc::{sync_channel, Receiver, SyncSender},
+        mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender},
     },
     thread,
     time::{Duration, Instant},
 };
 use ui::Theme;
 
-/// Everything that can wake the UI. Debugger messages will join here.
+/// Everything that can wake the UI.
 pub enum Msg {
     Input(Event),
     InputClosed,
@@ -47,6 +48,11 @@ pub enum Msg {
     /// From the run with this number.
     Output(u64, Vec<u8>),
     Exited(u64, ExitStatus),
+    /// From the debugger of the run with this number.
+    Dap(u64, serde_json::Value),
+    DapClosed(u64),
+    /// The debugger was downloaded to this folder, or why not.
+    Debugpy(Result<std::path::PathBuf, String>),
 }
 
 /// Runs once: leaving the alternate screen again would move the cursor back over a panic message.
@@ -144,13 +150,23 @@ fn run(app: &mut App, theme: Theme, tx: SyncSender<Msg>, rx: Receiver<Msg>) -> R
         }
         // Handle a burst as one redraw, but keep drawing if a program never stops printing.
         let start = Instant::now();
-        let mut next = Some(rx.recv()?);
+        let first = match app.deadline() {
+            Some(t) => rx.recv_timeout(t.saturating_duration_since(start)),
+            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        let mut next = match first {
+            Ok(m) => Some(m),
+            Err(RecvTimeoutError::Timeout) => {
+                app.tick();
+                None
+            }
+            Err(e) => return Err(e.into()),
+        };
         while let Some(msg) = next {
             match msg {
                 Msg::Input(ev) => app.event(ev),
-                Msg::Output(id, bytes) => app.output(id, &bytes),
-                Msg::Exited(id, status) => app.exited(id, status),
                 Msg::InputClosed | Msg::Terminate => return Ok(()),
+                other => app.message(other),
             }
             next = if app.quit || start.elapsed() > Duration::from_millis(16) { None } else { rx.try_recv().ok() };
         }

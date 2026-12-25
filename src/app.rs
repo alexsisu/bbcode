@@ -3,10 +3,11 @@ use crate::{
     buffer::{byte_at, col_of, pos, Move, Pos},
     clipboard::Clipboard,
     command::{hotkey, Cmd, HINTS, MENUS},
+    debugger::{self, Begin, Breakpoints, Debugger, Effect, Resume},
     document::Document,
     form::{resolve, Files, Form, FormKind, Input, Outcome, Then},
     highlight::Highlighter,
-    runner::{ErrorAt, Runner},
+    runner::{find_python, pythons_on_path, ErrorAt, Runner},
     Msg,
 };
 use anyhow::Result;
@@ -36,6 +37,21 @@ pub struct App {
     pub doc: Document,
     pub highlight: Highlighter,
     pub runner: Option<Runner>,
+    pub debugger: Option<Debugger>,
+    /// Folder holding the debugpy package.
+    pub debugpy: Option<PathBuf>,
+    installing: bool,
+    after_install: Option<Begin>,
+    /// Text revision the debugged program was started from.
+    started_from: Option<(PathBuf, u64)>,
+    /// When to decide that a resumed program is not about to stop again.
+    settle: Option<Instant>,
+    /// Breakpoints of files that are not open.
+    other_breakpoints: Breakpoints,
+    /// Expression and last value.
+    pub watches: Vec<(String, String)>,
+    pub side_row: usize,
+    pub side_scroll: usize,
     /// Why the last run failed.
     error: Option<ErrorAt>,
     /// Line to show in red, while the text is still at this revision.
@@ -51,6 +67,10 @@ pub struct App {
     selecting: bool,
     pub quit: bool,
 }
+
+/// What a row of the side pane stands for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Side { Nothing, Watch(usize), Var(usize), Frame(usize) }
 
 pub struct Layout {
     pub editor: Option<Rect>,
@@ -69,6 +89,8 @@ impl App {
         Ok(App {
             size, focus: Pane::Editor, zoomed: false, show_watches: true, menu: None, form: None,
             message: None, doc, highlight: Highlighter::new()?, clipboard,
+            debugger: None, debugpy: debugger::debugpy_installed(), installing: false, after_install: None, started_from: None,
+            settle: None, other_breakpoints: Breakpoints::new(), watches: vec![], side_row: 0, side_scroll: 0,
             runner: None, error: None, error_mark: None, runs: 0, tx,
             search: Default::default(), follow: true, last_click: None, selecting: false, quit: false,
         })
@@ -91,7 +113,11 @@ impl App {
             return l;
         }
         let top = desk.height * 7 / 10;
-        let side = if self.watches_visible() { (s.width / 4).clamp(18, 40) } else { 0 };
+        let side = match (self.watches_visible(), self.debugger.is_some()) {
+            (false, _) => 0,
+            (true, false) => (s.width / 4).clamp(18, 40),
+            (true, true) => (s.width / 3).clamp(24, 60),
+        };
         l.editor = Some(Rect::new(0, 1, s.width - side, top));
         if side > 0 {
             l.watches = Some(Rect::new(s.width - side, 1, side, top));
@@ -159,6 +185,15 @@ impl App {
         if let (Some(r), Some(run)) = (self.output_rect(), &mut self.runner) {
             run.resize((r.height, r.width));
         }
+        if let Some(r) = self.layout().watches {
+            let h = r.height.saturating_sub(2).max(1) as usize;
+            let n = self.side_rows().len();
+            self.side_row = self.side_row.min(n.saturating_sub(1));
+            if self.focus == Pane::Watches {
+                self.side_scroll = self.side_scroll.clamp((self.side_row + 1).saturating_sub(h), self.side_row);
+            }
+            self.side_scroll = self.side_scroll.min(n.saturating_sub(h));
+        }
         let Some(r) = self.text_rect() else { return };
         let (h, w) = (r.height as usize, r.width as usize);
         let buf = &self.doc.buffer;
@@ -189,10 +224,6 @@ impl App {
     pub fn run(&mut self, cmd: Cmd) {
         self.menu = None;
         self.message = None;
-        if let Some(when) = cmd.pending() {
-            self.message = Some(format!("Not built yet: comes with {when}"));
-            return;
-        }
         if cmd.edits() || matches!(cmd, Cmd::Find | Cmd::FindNext | Cmd::Replace | Cmd::GotoLine) {
             self.focus = Pane::Editor;
             self.follow = true;
@@ -236,13 +267,45 @@ impl App {
                 self.form = Some(f);
             }
             Cmd::Run => self.start_run(),
-            Cmd::Stop => match self.runner.as_ref().filter(|r| r.running()) {
+            Cmd::Stop => match self.runner.as_mut().filter(|r| r.running()) {
                 Some(r) => {
                     r.stop();
                     self.message = Some("Stopping...".into());
                 }
+                None if self.debugger.take().is_some() => self.message = Some("Stopped".into()),
                 None => self.message = Some("Nothing is running".into()),
             },
+            Cmd::StepInto => self.step(Resume::Into, Begin::Step),
+            Cmd::StepOver => self.step(Resume::Over, Begin::Step),
+            Cmd::StepOut => {
+                if self.paused() {
+                    self.step(Resume::Out, Begin::Step);
+                } else {
+                    self.message = Some("Step out works while the program is paused".into());
+                }
+            }
+            Cmd::RunToCursor => self.run_to_cursor(),
+            Cmd::Pause => match self.debugger.as_mut().filter(|d| !d.stopped) {
+                Some(d) => d.pause(),
+                None => self.message = Some("Nothing is running under the debugger (start it with F7 or F8)".into()),
+            },
+            Cmd::ToggleBreakpoint => {
+                self.focus = Pane::Editor;
+                self.toggle_breakpoint(self.doc.buffer.cursor.line);
+            }
+            Cmd::ClearBreakpoints => {
+                buf.set_breakpoints(Default::default());
+                let others = std::mem::take(&mut self.other_breakpoints);
+                if let Some(d) = &mut self.debugger {
+                    others.keys().chain(&self.doc.path).for_each(|p| d.set_breakpoints(p, Default::default()));
+                }
+            }
+            Cmd::AddWatch => {
+                let word = buf.selected_text().filter(|s| !s.contains('\n')).or_else(|| buf.word_at_cursor());
+                let mut f = Form::new(FormKind::Watch, "Add watch", &["Add", "Cancel"]);
+                f.fields.push(("Expression", Input::new(word.unwrap_or_default())));
+                self.form = Some(f);
+            }
             Cmd::GotoError => match self.error.clone() {
                 Some(e) => self.visit(e.path, e.line),
                 None => self.message = Some("The last run had no error".into()),
@@ -274,7 +337,6 @@ impl App {
                 }
                 self.keep_focus_visible();
             }
-            _ => {}
         }
     }
 
@@ -314,6 +376,7 @@ impl App {
                 return;
             }
             Then::Run => return self.launch(),
+            Then::Debug(begin) => return self.launch_debug(begin),
             Then::New => Document::untitled(),
             Then::Open(p) => match Document::open(&p) {
                 Ok(d) => d,
@@ -327,10 +390,21 @@ impl App {
                 Err(e) => return self.fail(e),
             },
         };
+        self.show_document(doc);
+        self.focus = Pane::Editor;
+    }
+
+    /// Switch files; breakpoints stay with theirs.
+    fn show_document(&mut self, mut doc: Document) {
+        if let Some(p) = self.doc.path.clone() {
+            self.other_breakpoints.insert(p, self.doc.buffer.breakpoints().clone());
+        }
+        if let Some(b) = doc.path.as_ref().and_then(|p| self.other_breakpoints.remove(p)) {
+            doc.buffer.set_breakpoints(b);
+        }
         self.error_mark = None;
         self.doc = doc;
         self.highlight.reset();
-        self.focus = Pane::Editor;
         self.follow = true;
     }
 
@@ -393,42 +467,359 @@ impl App {
 
     // ---- running ----
 
+    fn busy(&self) -> bool {
+        self.debugger.is_some() || self.runner.as_ref().is_some_and(Runner::running)
+    }
+
     fn start_run(&mut self) {
-        if self.runner.as_ref().is_some_and(Runner::running) {
+        if self.paused() {
+            return self.step(Resume::Continue, Begin::Run);
+        }
+        // Like Turbo Pascal, a plain run stops at breakpoints if there are any.
+        let any = !self.doc.buffer.breakpoints().is_empty() || self.other_breakpoints.values().any(|b| !b.is_empty());
+        self.begin(if any { Then::Debug(Begin::Run) } else { Then::Run });
+    }
+
+    /// Run or debug the file on screen, saving it first.
+    fn begin(&mut self, then: Then) {
+        if self.busy() {
             self.message = Some("Already running; Ctrl+F2 stops it".into());
             return;
         }
         // Python reads the file, so the file has to be what is on screen.
         let on_disk = self.doc.path.as_deref().is_some_and(Path::is_file);
         if self.doc.buffer.modified() || !on_disk {
-            return self.save(Some(Then::Run));
+            return self.save(Some(then));
         }
         if self.doc.changed_on_disk() {
             let (path, line) = (self.doc.path.clone(), self.doc.buffer.cursor.line + 1);
             match path.map(|p| Document::open(&p)) {
                 Some(Ok(mut d)) => {
                     d.buffer.goto_line(line);
-                    self.doc = d;
-                    self.highlight.reset();
+                    self.show_document(d);
                 }
                 Some(Err(e)) => return self.fail(e),
                 None => return,
             }
         }
-        self.launch();
+        self.proceed(then);
     }
 
-    fn launch(&mut self) {
-        let Some(path) = self.doc.path.clone() else { return };
+    fn reset_run(&mut self) {
         self.runs += 1;
         self.error = None;
         self.error_mark = None;
         self.message = None;
         self.runner = None; // the old terminal closes before the new one opens
+        self.debugger = None;
+    }
+
+    fn output_size(&self) -> (u16, u16) {
+        self.output_rect().map_or((24, 80), |r| (r.height.max(1), r.width.max(1)))
+    }
+
+    // ---- debugging ----
+
+    pub fn paused(&self) -> bool {
+        self.debugger.as_ref().is_some_and(|d| d.stopped)
+    }
+
+    fn folder_python(&self) -> Option<PathBuf> {
+        find_python(&self.folder()).ok().map(|p| p.exe)
+    }
+
+    fn launch_debug(&mut self, begin: Begin) {
+        let Some(path) = self.doc.path.clone() else { return };
+        if self.installing {
+            self.message = Some("Still downloading the debugger...".into());
+            return;
+        }
+        let Some(debugpy) = self.debugpy.clone() else {
+            let mut f = Form::new(FormKind::GetDebugpy(begin), "Debugger", &["Download", "Cancel"]);
+            f.body = vec![
+                "Debugging needs debugpy, which is not installed yet.".into(),
+                "Download it once from PyPI? Your projects are not touched.".into(),
+            ];
+            self.form = Some(f);
+            return;
+        };
+        self.reset_run();
+        let started = find_python(&self.folder()).and_then(|py| {
+            Debugger::start(self.runs, &debugpy, &py.exe, &path, begin, self.breakpoints(), self.tx.clone())
+        });
+        match started {
+            Ok(d) => {
+                self.debugger = Some(d);
+                self.started_from = Some((path, self.doc.buffer.revision()));
+                self.message = Some("Starting the debugger...".into());
+                self.watches.iter_mut().for_each(|w| w.1.clear());
+                (self.side_row, self.side_scroll) = (0, 0);
+                if begin == Begin::Run {
+                    self.focus = Pane::Output;
+                }
+            }
+            Err(e) => self.fail(e),
+        }
+    }
+
+    fn breakpoints(&self) -> Breakpoints {
+        let mut all = self.other_breakpoints.clone();
+        if let Some(p) = &self.doc.path {
+            all.insert(p.clone(), self.doc.buffer.breakpoints().clone());
+        }
+        all
+    }
+
+    /// Resume a paused program, or begin debugging if nothing is running.
+    fn step(&mut self, how: Resume, begin: Begin) {
+        match self.debugger.as_mut().filter(|d| d.stopped) {
+            Some(d) => {
+                d.resume(how);
+                self.settle = Some(Instant::now() + Duration::from_millis(300));
+            }
+            None => self.begin(Then::Debug(begin)),
+        }
+    }
+
+    fn run_to_cursor(&mut self) {
+        let line = self.doc.buffer.cursor.line;
+        let code = self.doc.buffer.lines()[line].trim();
+        if code.is_empty() || code.starts_with('#') {
+            self.message = Some("No code on this line".into());
+        } else if self.paused() {
+            if let (Some(d), Some(p)) = (&mut self.debugger, &self.doc.path) {
+                d.run_to(p, line);
+                self.settle = Some(Instant::now() + Duration::from_millis(300));
+            }
+        } else {
+            self.begin(Then::Debug(Begin::To(line)));
+        }
+    }
+
+    fn toggle_breakpoint(&mut self, line: usize) {
+        if !self.doc.buffer.toggle_breakpoint(line) {
+            self.message = Some("No code on this line".into());
+        } else if let (Some(d), Some(p)) = (&mut self.debugger, &self.doc.path) {
+            d.set_breakpoints(p, self.doc.buffer.breakpoints().clone());
+        }
+    }
+
+    /// When `tick` wants to be called.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.settle
+    }
+
+    /// A resumed program has not stopped again: it is running, perhaps waiting for input.
+    pub fn tick(&mut self) {
+        self.settle = None;
+        if let Some(d) = self.debugger.as_mut().filter(|d| !d.stopped) {
+            d.forget_stop();
+            if self.focus == Pane::Editor && self.form.is_none() && self.menu.is_none() {
+                self.focus = Pane::Output;
+            }
+            self.message = Some("Running...".into());
+        }
+    }
+
+    /// The line execution is at, if this file is where it stopped.
+    pub fn exec_line(&self) -> Option<usize> {
+        let (path, at) = self.debugger.as_ref()?.place()?;
+        (self.doc.path.as_deref() == Some(path)).then_some(at.line)
+    }
+
+    /// The program being debugged is not the text on screen any more.
+    pub fn stale(&self) -> bool {
+        self.debugger.is_some()
+            && match &self.started_from {
+                Some((p, rev)) if self.doc.path.as_ref() == Some(p) => self.doc.buffer.revision() != *rev,
+                _ => self.doc.buffer.modified(),
+            }
+    }
+
+    fn effect(&mut self, e: Effect) {
+        match e {
+            Effect::Spawn { seq, args } => {
+                let size = self.output_size();
+                let Some(d) = &mut self.debugger else { return };
+                match Runner::start_debuggee(&args, &d.script, size, d.id(), self.tx.clone()) {
+                    Ok(r) => {
+                        d.spawned(seq, Ok(r.pid()));
+                        self.runner = Some(r);
+                        self.message = None;
+                    }
+                    Err(e) => {
+                        d.spawned(seq, Err(e.to_string()));
+                        self.fail(e);
+                    }
+                }
+            }
+            Effect::Process(pid) => {
+                if let Some(r) = &mut self.runner {
+                    r.debuggee = Some(pid);
+                }
+            }
+            Effect::Stopped => {
+                self.settle = None;
+                self.message = None;
+                self.show_frame();
+            }
+            Effect::Watched(expr, value) => {
+                if let Some(w) = self.watches.iter_mut().find(|w| w.0 == expr) {
+                    w.1 = value;
+                }
+            }
+            Effect::Message(m) => self.message = Some(m),
+            Effect::Failed(why) => {
+                self.debugger = None;
+                self.message = Some(format!("The debugger could not start: {why}"));
+            }
+        }
+    }
+
+    /// Bring the selected stack frame into the editor and refresh the watches.
+    fn show_frame(&mut self) {
+        let Some(d) = &mut self.debugger else { return };
+        for (expr, _) in &self.watches {
+            d.watch(expr);
+        }
+        let Some((path, at)) = d.place().map(|(p, at)| (p.to_path_buf(), at)) else {
+            self.message = Some("Stopped where there is no source to show".into());
+            return;
+        };
+        if self.doc.path.as_ref() != Some(&path) {
+            if self.doc.buffer.modified() {
+                let what = file_name(&path);
+                self.message = Some(format!("Stopped in {what} line {}; save this file to see it", at.line + 1));
+                return;
+            }
+            match Document::open(&path) {
+                Ok(doc) => self.show_document(doc),
+                Err(e) => return self.fail(e),
+            }
+        }
+        self.doc.buffer.goto_line(at.line + 1);
+        self.focus = Pane::Editor;
+        self.follow = true;
+    }
+
+    fn end_debugging(&mut self) {
+        self.settle = None;
+        let Some(d) = self.debugger.take() else { return };
+        // Stepping may have led to another file; come back to the one being worked on.
+        if self.doc.path.as_ref() != Some(&d.script) && !self.doc.buffer.modified() {
+            if let Ok(doc) = Document::open(&d.script) {
+                self.show_document(doc);
+            }
+        }
+    }
+
+    /// Rows of the side pane: what each is, whether it is a heading, and its text.
+    pub fn side_rows(&self) -> Vec<(Side, bool, String)> {
+        let mut rows = vec![];
+        let head = |s: &str| (Side::Nothing, true, s.to_string());
+        if self.debugger.is_some() {
+            rows.push(head("Watches"));
+        }
+        if self.watches.is_empty() {
+            rows.push((Side::Nothing, false, " Ctrl+W adds one".into()));
+        }
+        for (i, (e, v)) in self.watches.iter().enumerate() {
+            rows.push((Side::Watch(i), false, if v.is_empty() { format!(" {e}") } else { format!(" {e} = {v}") }));
+        }
+        let Some(d) = self.debugger.as_ref().filter(|d| !d.frames.is_empty()) else { return rows };
+        rows.push(head("Variables"));
+        for (i, v) in d.vars.iter().enumerate() {
+            let arrow = if !v.expandable() { ' ' } else if v.open { '▾' } else { '▸' };
+            rows.push((Side::Var(i), false, format!("{}{arrow}{} = {}", "  ".repeat(v.depth), v.name, v.value)));
+        }
+        rows.push(head("Call stack"));
+        for (i, f) in d.frames.iter().enumerate() {
+            let here = if i == d.frame { '►' } else { ' ' };
+            rows.push((Side::Frame(i), false, format!("{here}{} :{}", f.name, f.line + 1)));
+        }
+        rows
+    }
+
+    /// Enter or a second click on a side pane row.
+    fn side_action(&mut self) {
+        let rows = self.side_rows();
+        let Some((what, _, text)) = rows.get(self.side_row) else { return };
+        match (*what, &mut self.debugger) {
+            (Side::Frame(i), Some(d)) => {
+                d.select_frame(i);
+                self.show_frame();
+                self.focus = Pane::Watches;
+            }
+            (Side::Var(i), Some(d)) if d.vars[i].expandable() => d.toggle_var(i),
+            (Side::Var(_) | Side::Watch(_), _) => {
+                // The whole value, for when the pane is too narrow.
+                let chars: Vec<char> = text.trim().chars().take(600).collect();
+                let body: Vec<String> = chars.chunks(60).map(|c| c.iter().collect()).collect();
+                self.info("Value", &body.iter().map(String::as_str).collect::<Vec<_>>());
+            }
+            _ => {}
+        }
+    }
+
+    fn side_key(&mut self, k: KeyEvent) {
+        match k.code {
+            KeyCode::Up => self.side_row = self.side_row.saturating_sub(1),
+            KeyCode::Down => self.side_row += 1, // clamped in `prepare`
+            KeyCode::Enter | KeyCode::Char(' ') => self.side_action(),
+            KeyCode::Delete | KeyCode::Backspace => {
+                if let Some((Side::Watch(i), ..)) = self.side_rows().get(self.side_row) {
+                    self.watches.remove(*i);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ---- messages from other threads ----
+
+    pub fn message(&mut self, m: Msg) {
+        match m {
+            Msg::Output(id, bytes) => self.output(id, &bytes),
+            Msg::Exited(id, status) => self.exited(id, status),
+            Msg::Dap(id, v) => {
+                let effects = self.debugger.as_mut().filter(|d| d.id() == id).map(|d| d.handle(v));
+                effects.into_iter().flatten().for_each(|e| self.effect(e));
+            }
+            Msg::DapClosed(id) => {
+                // Normally the program's own exit is reported first or right after.
+                if self.debugger.as_ref().is_some_and(|d| d.id() == id) {
+                    self.end_debugging();
+                    if self.runner.is_none() {
+                        self.message = Some("The debugger could not start (it needs Python 3.8 or newer)".into());
+                    }
+                }
+            }
+            Msg::Debugpy(r) => {
+                self.installing = false;
+                let begin = self.after_install.take();
+                match r {
+                    Ok(dir) => {
+                        self.debugpy = Some(dir);
+                        self.message = Some("The debugger is ready".into());
+                        if let Some(b) = begin.filter(|_| self.form.is_none() && !self.busy()) {
+                            self.begin(Then::Debug(b));
+                        }
+                    }
+                    Err(e) => self.message = Some(format!("Download failed: {e}")),
+                }
+            }
+            Msg::Input(ev) => self.event(ev),
+            Msg::InputClosed | Msg::Terminate => {}
+        }
+    }
+
+    fn launch(&mut self) {
+        let Some(path) = self.doc.path.clone() else { return };
+        self.reset_run();
         if self.zoomed {
             self.focus = Pane::Output;
         }
-        let size = self.output_rect().map_or((24, 80), |r| (r.height.max(1), r.width.max(1)));
+        let size = self.output_size();
         match Runner::start(&path, size, self.runs, self.tx.clone()) {
             Ok(r) => {
                 self.runner = Some(r);
@@ -438,17 +829,21 @@ impl App {
         }
     }
 
-    pub fn output(&mut self, id: u64, bytes: &[u8]) {
+    fn output(&mut self, id: u64, bytes: &[u8]) {
         if let Some(r) = self.runner.as_mut().filter(|r| r.id() == id) {
             r.output(bytes);
         }
     }
 
-    pub fn exited(&mut self, id: u64, status: ExitStatus) {
-        let Some(r) = self.runner.as_mut().filter(|r| r.id() == id) else { return };
+    fn exited(&mut self, id: u64, status: ExitStatus) {
+        if self.runner.as_ref().is_none_or(|r| r.id() != id) {
+            return;
+        }
+        self.end_debugging();
+        let Some(r) = self.runner.as_mut() else { return };
         let name = file_name(&r.script);
         let ok = status.success();
-        let signal = status.signal().map(String::from);
+        let signal = if r.stopping { Some("by you".into()) } else { status.signal().map(String::from) };
         let code = status.exit_code();
         r.ended = Some(status);
         self.error = if ok || signal.is_some() { None } else { r.error() };
@@ -465,7 +860,7 @@ impl App {
                 }
             }
             (Some(e), _) => format!("{} line {}: {}. Ctrl+E goes there", file_name(&e.path), e.line, e.text),
-            (None, Some(s)) => format!("{name} was stopped ({s}){back}"),
+            (None, Some(s)) => format!("{name} was stopped: {s}{back}"),
             (None, None) => format!("{name} finished, exit code {code}{back}"),
         });
     }
@@ -564,6 +959,28 @@ impl App {
             FormKind::Overwrite(path, then) => self.write(path.as_deref(), then),
             FormKind::Unsaved(then) => {
                 if button == 0 { self.save(Some(then)) } else { self.proceed(then) }
+            }
+            FormKind::Watch => {
+                let expr = f.text(0).trim().to_string();
+                if !expr.is_empty() {
+                    if let Some(d) = &mut self.debugger {
+                        d.watch(&expr);
+                    }
+                    if !self.watches.iter().any(|(e, _)| *e == expr) {
+                        self.watches.push((expr, String::new()));
+                    }
+                    self.show_watches = true;
+                }
+            }
+            FormKind::GetDebugpy(begin) => {
+                self.installing = true;
+                self.message = Some("Downloading the debugger...".into());
+                self.after_install = Some(begin);
+                let mut pythons = pythons_on_path();
+                if let Some(p) = self.folder_python() {
+                    pythons.insert(0, p);
+                }
+                debugger::install_debugpy(pythons, self.tx.clone());
             }
             FormKind::Goto => match f.text(0).trim().parse() {
                 Ok(n) => {
@@ -703,6 +1120,8 @@ impl App {
             self.edit_key(k);
         } else if k.code == KeyCode::Esc {
             self.focus = Pane::Editor;
+        } else if self.focus == Pane::Watches {
+            self.side_key(k);
         } else if let (Pane::Output, Some(r)) = (self.focus, &mut self.runner) {
             match k.code {
                 KeyCode::Up => r.scroll(1),
@@ -885,6 +1304,11 @@ impl App {
                     r.scroll(if m.kind == MouseEventKind::ScrollUp { 3 } else { -3 });
                 }
             }
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if matches!(hit, Some((Pane::Watches, _))) => {
+                let d = if m.kind == MouseEventKind::ScrollUp { -2 } else { 2 };
+                self.side_scroll = self.side_scroll.saturating_add_signed(d);
+                self.side_row = self.side_row.max(self.side_scroll);
+            }
             _ if click => {
                 if let Some((pane, r)) = hit {
                     self.focus = pane;
@@ -893,7 +1317,20 @@ impl App {
                     } else if pane == Pane::Editor && Self::close_button(r).contains(at) {
                         self.run(Cmd::Close);
                     } else if pane == Pane::Editor && at.y > r.y && at.y + 1 < r.bottom() {
+                        let line = self.doc.scroll.0 + (at.y - r.y - 1) as usize;
+                        if at.x > r.x && at.x <= r.x + self.gutter() {
+                            if line < self.doc.buffer.lines().len() {
+                                self.toggle_breakpoint(line);
+                            }
+                            return;
+                        }
                         self.text_click(at.x, at.y);
+                    } else if pane == Pane::Watches && at.y > r.y && at.y + 1 < r.bottom() {
+                        let row = self.side_scroll + (at.y - r.y - 1) as usize;
+                        if row < self.side_rows().len() {
+                            self.side_row = row;
+                            self.side_action();
+                        }
                     } else if pane == Pane::Output && at.y > r.y && at.y + 1 < r.bottom() {
                         // Clicking a traceback line opens that place.
                         let to = self.runner.as_ref().and_then(|run| run.reference(&run.line_at(at.y - r.y - 1)));
@@ -923,6 +1360,7 @@ const KEYS: &[&str] = &[
     "F2  Save            F3  Open",
     "F5  Run/continue    F6  Next pane",
     "F7  Step into       F8  Step over",
+    "Shift+F8  Step out  ^W  Add watch",
     "F4  To cursor       F9  Breakpoint",
     "F10 Menu            ^Q  Exit",
     "",

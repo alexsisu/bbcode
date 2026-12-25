@@ -27,6 +27,10 @@ pub struct Runner {
     master: Box<dyn MasterPty + Send>,
     input: Sender<Vec<u8>>,
     pid: i32,
+    /// Under the debugger, the program itself: it has its own process group.
+    pub debuggee: Option<i32>,
+    /// The user asked it to stop.
+    pub stopping: bool,
     /// Set once the process is reaped; its pid must not be signalled after that.
     done: Arc<AtomicBool>,
     /// Raw recent output, replayed when the pane changes size.
@@ -35,10 +39,35 @@ pub struct Runner {
     pub ended: Option<ExitStatus>,
 }
 
-struct Python { exe: PathBuf, label: String, venv: Option<PathBuf> }
+pub struct Python { pub exe: PathBuf, label: String, venv: Option<PathBuf> }
+
+impl Python {
+    /// A command in this Python's environment.
+    fn command(&self, exe: &Path) -> Result<CommandBuilder> {
+        let mut cmd = CommandBuilder::new(exe);
+        cmd.env("TERM", "xterm-256color");
+        if let Some(v) = &self.venv {
+            // What `activate` does, so tools the program starts match its environment.
+            cmd.env("VIRTUAL_ENV", v);
+            let path = env::var_os("PATH").unwrap_or_default();
+            let path = env::join_paths(std::iter::once(v.join("bin")).chain(env::split_paths(&path)))?;
+            cmd.env("PATH", path);
+        }
+        Ok(cmd)
+    }
+}
+
+/// Every `python3` and `python` on PATH, best first.
+pub fn pythons_on_path() -> Vec<PathBuf> {
+    let path = env::var_os("PATH").unwrap_or_default();
+    ["python3", "python"].iter()
+        .flat_map(|name| env::split_paths(&path).map(move |d| d.join(name)))
+        .filter(|p| p.is_file())
+        .collect()
+}
 
 /// The nearest `.venv` above the script, else the active environment, else PATH.
-fn find_python(dir: &Path) -> Result<Python> {
+pub fn find_python(dir: &Path) -> Result<Python> {
     let home = env::var_os("HOME").map(PathBuf::from);
     for d in dir.ancestors() {
         for name in [".venv", "venv"] {
@@ -58,11 +87,9 @@ fn find_python(dir: &Path) -> Result<Python> {
             return Ok(Python { exe, label, venv: Some(v) });
         }
     }
-    let path = env::var_os("PATH").unwrap_or_default();
-    for name in ["python3", "python"] {
-        if let Some(exe) = env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file()) {
-            return Ok(Python { exe, label: name.into(), venv: None });
-        }
+    if let Some(exe) = pythons_on_path().into_iter().next() {
+        let label = exe.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        return Ok(Python { exe, label, venv: None });
     }
     bail!("no Python found (looked for .venv, then python3 on PATH)")
 }
@@ -73,22 +100,32 @@ fn pty_size((rows, cols): (u16, u16)) -> PtySize {
 
 impl Runner {
     pub fn start(script: &Path, size: (u16, u16), id: u64, tx: SyncSender<Msg>) -> Result<Self> {
-        let dir = script.parent().context("the script has no folder")?;
-        let python = find_python(dir)?;
-        let mut cmd = CommandBuilder::new(&python.exe);
+        let python = find_python(script.parent().context("the script has no folder")?)?;
+        let mut cmd = python.command(&python.exe)?;
         cmd.arg(script);
-        cmd.cwd(dir);
-        cmd.env("TERM", "xterm-256color");
-        if let Some(v) = &python.venv {
-            // What `activate` does, so tools the program starts match its environment.
-            cmd.env("VIRTUAL_ENV", v);
-            let path = env::var_os("PATH").unwrap_or_default();
-            let path = env::join_paths(std::iter::once(v.join("bin")).chain(env::split_paths(&path)))?;
-            cmd.env("PATH", path);
+        cmd.cwd(script.parent().unwrap_or(script));
+        Self::spawn(cmd, script, python.label, size, id, tx)
+    }
+
+    /// Start what debugpy asks for in its `runInTerminal` request.
+    pub fn start_debuggee(args: &serde_json::Value, script: &Path, size: (u16, u16), id: u64, tx: SyncSender<Msg>) -> Result<Self> {
+        let python = find_python(script.parent().context("the script has no folder")?)?;
+        let mut argv = args["args"].as_array().into_iter().flatten().filter_map(|a| a.as_str());
+        let mut cmd = python.command(Path::new(argv.next().context("nothing to run")?))?;
+        cmd.args(argv);
+        cmd.cwd(args["cwd"].as_str().map(Path::new).or(script.parent()).unwrap_or(script));
+        for (k, v) in args["env"].as_object().into_iter().flatten() {
+            match v.as_str() {
+                Some(v) => cmd.env(k, v),
+                None => cmd.env_remove(k),
+            }
         }
+        Self::spawn(cmd, script, format!("debugging, {}", python.label), size, id, tx)
+    }
+
+    fn spawn(cmd: CommandBuilder, script: &Path, label: String, size: (u16, u16), id: u64, tx: SyncSender<Msg>) -> Result<Self> {
         let pair = native_pty_system().openpty(pty_size(size))?;
-        let mut child = pair.slave.spawn_command(cmd)
-            .with_context(|| format!("cannot start {}", python.exe.display()))?;
+        let mut child = pair.slave.spawn_command(cmd).context("cannot start Python")?;
         drop(pair.slave); // or the reader would never see the end
         let pid = child.process_id().context("no process id")? as i32;
         let mut reader = pair.master.try_clone_reader()?;
@@ -135,7 +172,7 @@ impl Runner {
             let _ = tx.send(Msg::Exited(id, status));
         });
         Ok(Runner {
-            id, script: script.into(), python: python.label, master: pair.master, input, pid, done,
+            id, script: script.into(), python: label, debuggee: None, stopping: false, master: pair.master, input, pid, done,
             log: vec![], term: vt100::Parser::new(size.0, size.1, SCROLLBACK), ended: None,
         })
     }
@@ -169,22 +206,20 @@ impl Runner {
         s.set_scrollback(s.scrollback().saturating_add_signed(up));
     }
 
+    pub fn pid(&self) -> i32 { self.pid }
+
     fn signal(&self, sig: i32) {
-        if !self.done.load(SeqCst) {
-            // The program leads its own process group, so its children get this too.
-            unsafe { libc::killpg(self.pid, sig) };
-        }
+        signal_groups(&self.done, self.pid, self.debuggee, sig);
     }
 
     /// Ask the program to end, and insist a second later.
-    pub fn stop(&self) {
+    pub fn stop(&mut self) {
+        self.stopping = true;
         self.signal(libc::SIGTERM);
-        let (pid, done) = (self.pid, self.done.clone());
+        let (pid, debuggee, done) = (self.pid, self.debuggee, self.done.clone());
         thread::spawn(move || {
             thread::sleep(Duration::from_secs(1));
-            if !done.load(SeqCst) {
-                unsafe { libc::killpg(pid, libc::SIGKILL) };
-            }
+            signal_groups(&done, pid, debuggee, libc::SIGKILL);
         });
     }
 
@@ -251,6 +286,15 @@ impl Drop for Runner {
     }
 }
 
+/// Signal the program and its children: each leads its own process group.
+fn signal_groups(done: &AtomicBool, pid: i32, debuggee: Option<i32>, sig: i32) {
+    if !done.load(SeqCst) {
+        for p in debuggee.into_iter().chain([pid]).filter(|p| *p > 1) {
+            unsafe { libc::killpg(p, sig) };
+        }
+    }
+}
+
 /// What a terminal sends for a key.
 fn encode(k: KeyEvent, application: bool) -> Option<Vec<u8>> {
     let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
@@ -296,7 +340,7 @@ fn file_line(s: &str) -> Option<(&str, usize)> {
 }
 
 /// Python may report a path with symlinks resolved. Name files below `dir` the way we do.
-fn same_name(dir: &Path, p: &Path) -> PathBuf {
+pub fn same_name(dir: &Path, p: &Path) -> PathBuf {
     let p = dir.join(p);
     if p.starts_with(dir) {
         return p;
