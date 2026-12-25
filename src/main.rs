@@ -1,16 +1,22 @@
 mod app;
+mod buffer;
+mod clipboard;
 mod command;
+mod document;
+mod form;
+mod highlight;
 mod ui;
 #[cfg(test)]
 mod tests;
 
 use anyhow::{bail, Result};
 use app::App;
+use clipboard::Clipboard;
 use ratatui::{
     backend::CrosstermBackend,
     crossterm::{
         cursor,
-        event::{self, DisableMouseCapture, EnableMouseCapture, Event},
+        event::{self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event},
         execute,
         terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
     },
@@ -19,11 +25,12 @@ use ratatui::{
 };
 use signal_hook::{consts::{SIGHUP, SIGINT, SIGTERM}, iterator::Signals};
 use std::{
-    io::{stdout, IsTerminal},
+    io::{stderr, stdout, IsTerminal, Write},
+    panic::{catch_unwind, resume_unwind, AssertUnwindSafe},
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc::{channel, Sender},
+        mpsc::{channel, Receiver, Sender},
     },
     thread,
 };
@@ -42,7 +49,7 @@ fn restore() {
     if DONE.swap(true, Ordering::SeqCst) {
         return;
     }
-    let _ = execute!(stdout(), DisableMouseCapture, LeaveAlternateScreen, cursor::Show);
+    let _ = execute!(stdout(), DisableBracketedPaste, DisableMouseCapture, LeaveAlternateScreen, cursor::Show);
     let _ = disable_raw_mode();
 }
 
@@ -58,7 +65,7 @@ impl TerminalGuard {
         }));
         enable_raw_mode()?;
         let guard = TerminalGuard;
-        execute!(stdout(), EnterAlternateScreen, EnableMouseCapture)?;
+        execute!(stdout(), EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste)?;
         Ok(guard)
     }
 }
@@ -97,24 +104,36 @@ fn main() -> Result<()> {
         bail!("bibi needs to run in a terminal");
     }
     let file = args.first().map(PathBuf::from);
-    let mut app = App::new(Rect::default(), file.as_deref())?;
+    let mut app = App::new(Rect::default(), file.as_deref(), Clipboard::system())?;
     let truecolor = std::env::var("COLORTERM").is_ok_and(|v| v == "truecolor" || v == "24bit");
     let theme = Theme { truecolor };
 
-    let _guard = TerminalGuard::enter()?;
-    let mut term = Terminal::new(CrosstermBackend::new(stdout()))?;
-    let size = term.size()?;
-    app.size = Rect::new(0, 0, size.width, size.height);
-    let (tx, rx) = channel();
-    spawn_sources(tx)?;
+    let guard = TerminalGuard::enter()?;
+    let result = catch_unwind(AssertUnwindSafe(|| run(&mut app, theme)));
+    drop(guard);
+    // `quit` means the user decided about unsaved work; anything else must not lose it.
+    if !app.quit && app.doc.buffer.modified() {
+        let _ = match app.doc.write_recovery() {
+            Ok(p) => writeln!(stderr(), "bibi: unsaved changes were written to {}", p.display()),
+            Err(e) => writeln!(stderr(), "bibi: could not rescue unsaved changes: {e:#}"),
+        };
+    }
+    result.unwrap_or_else(|panic| resume_unwind(panic))
+}
 
+/// Returns when the user quits, or when the terminal goes away or a signal says stop.
+fn run(app: &mut App, theme: Theme) -> Result<()> {
+    let mut term = Terminal::new(CrosstermBackend::new(stdout()))?;
+    let (tx, rx): (_, Receiver<Msg>) = channel();
+    spawn_sources(tx)?;
     while !app.quit {
-        term.draw(|f| {
-            app.size = f.area();
-            ui::draw(f, &app, theme)
-        })?;
+        term.autoresize()?;
+        let size = term.size()?;
+        app.size = Rect::new(0, 0, size.width, size.height);
+        app.prepare();
+        term.draw(|f| ui::draw(f, app, theme))?;
         #[cfg(debug_assertions)]
-        if std::env::var_os("BIBI_TEST_PANIC").is_some() {
+        if std::env::var_os("BIBI_TEST_PANIC").is_some() && app.doc.buffer.modified() {
             panic!("test panic");
         }
         // Handle a burst (held key, mouse drag) as one redraw.
@@ -122,9 +141,9 @@ fn main() -> Result<()> {
         while let Some(msg) = next {
             match msg {
                 Msg::Input(ev) => app.event(ev),
-                Msg::InputClosed | Msg::Terminate => app.quit = true,
+                Msg::InputClosed | Msg::Terminate => return Ok(()),
             }
-            next = rx.try_recv().ok();
+            next = if app.quit { None } else { rx.try_recv().ok() };
         }
     }
     Ok(())

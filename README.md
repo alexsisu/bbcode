@@ -11,7 +11,14 @@ Keys: F1 lists them, F10 opens the menu. On a Mac you may need fn+F-key.
 
 - [x] debugpy spike (`spike/debugpy`, findings in its README)
 - [x] 1. Shell: menus, panes, mouse, theme, terminal restore
-- [ ] 2. Editor: open/save, selection, clipboard, undo, search, highlighting
+- [x] 2. Editor: open/save, selection, clipboard, undo, search, highlighting
 - [ ] 3. Run: interactive output, stop, `.venv` detection, traceback jump
 - [ ] 4. Debug: breakpoints, stepping, variables, call stack, watches
 - [ ] 5. Polish: multiple files, ruff, config, Homebrew
+
+## Notes for the next milestones
+
+- All text changes go through `Buffer::splice`; breakpoints must be shifted there.
+- The debugger runs the saved file, so "modified since run" has to be visible.
+- Ctrl+C is Copy in the editor; with the output pane focused it should interrupt the program.
+- If the IDE is killed or crashes, unsaved work goes to `<file>.recovered1` beside the original.

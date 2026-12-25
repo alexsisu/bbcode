@@ -4,8 +4,8 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cmd {
     New, Open, Save, SaveAs, Close, Exit,
-    Undo, Redo, Cut, Copy, Paste,
-    Find, Replace, GotoLine,
+    Undo, Redo, Cut, Copy, Paste, SelectAll,
+    Find, FindNext, Replace, GotoLine,
     Run, Stop, UserScreen,
     RunToCursor, StepInto, StepOver, ToggleBreakpoint, AddWatch,
     Menu, NextPane, Zoom, ToggleWatches,
@@ -17,14 +17,18 @@ impl Cmd {
     pub fn pending(self) -> Option<&'static str> {
         use Cmd::*;
         match self {
-            New | Open | Save | SaveAs | Close | Undo | Redo | Cut | Copy | Paste | Find
-            | Replace | GotoLine => Some("milestone 2, the editor"),
             Run | Stop => Some("milestone 3, running programs"),
             RunToCursor | StepInto | StepOver | ToggleBreakpoint | AddWatch => {
                 Some("milestone 4, the debugger")
             }
             _ => None,
         }
+    }
+
+    /// Changes or copies text, so its key only counts while the editor has the focus.
+    pub fn edits(self) -> bool {
+        use Cmd::*;
+        matches!(self, Undo | Redo | Cut | Copy | Paste | SelectAll)
     }
 
     pub fn from_key(k: KeyEvent) -> Option<Cmd> {
@@ -39,7 +43,13 @@ impl Cmd {
             (KeyModifiers::CONTROL, KeyCode::F(2)) => Stop,
             (KeyModifiers::ALT, KeyCode::F(3)) => Close,
             (KeyModifiers::ALT, KeyCode::F(5)) => UserScreen,
-            (KeyModifiers::ALT, KeyCode::Char('x')) | (KeyModifiers::CONTROL, KeyCode::Char('q')) => Exit,
+            (KeyModifiers::ALT, KeyCode::Char('x')) => Exit,
+            (KeyModifiers::CONTROL, KeyCode::Char(c)) => match c {
+                'q' => Exit, 's' => Save, 'n' => New, 'o' => Open,
+                'z' => Undo, 'y' => Redo, 'x' => Cut, 'c' => Copy, 'v' => Paste, 'a' => SelectAll,
+                'f' => Find, 'l' => FindNext, 'r' => Replace, 'g' => GotoLine,
+                _ => return None,
+            },
             _ => return None,
         })
     }
@@ -65,7 +75,7 @@ const SEP: Item = Item { label: "", keys: "", cmd: None };
 
 pub const MENUS: &[Menu] = &[
     Menu { title: "File", items: &[
-        item("&New", "", Cmd::New),
+        item("&New", "Ctrl+N", Cmd::New),
         item("&Open...", "F3", Cmd::Open),
         item("&Save", "F2", Cmd::Save),
         item("Save &as...", "", Cmd::SaveAs),
@@ -74,17 +84,20 @@ pub const MENUS: &[Menu] = &[
         item("E&xit", "Ctrl+Q", Cmd::Exit),
     ]},
     Menu { title: "Edit", items: &[
-        item("&Undo", "", Cmd::Undo),
-        item("&Redo", "", Cmd::Redo),
+        item("&Undo", "Ctrl+Z", Cmd::Undo),
+        item("&Redo", "Ctrl+Y", Cmd::Redo),
         SEP,
-        item("Cu&t", "", Cmd::Cut),
-        item("&Copy", "", Cmd::Copy),
-        item("&Paste", "", Cmd::Paste),
+        item("Cu&t", "Ctrl+X", Cmd::Cut),
+        item("&Copy", "Ctrl+C", Cmd::Copy),
+        item("&Paste", "Ctrl+V", Cmd::Paste),
+        SEP,
+        item("Select &all", "Ctrl+A", Cmd::SelectAll),
     ]},
     Menu { title: "Search", items: &[
-        item("&Find...", "", Cmd::Find),
-        item("&Replace...", "", Cmd::Replace),
-        item("&Go to line...", "", Cmd::GotoLine),
+        item("&Find...", "Ctrl+F", Cmd::Find),
+        item("Find &next", "Ctrl+L", Cmd::FindNext),
+        item("&Replace...", "Ctrl+R", Cmd::Replace),
+        item("&Go to line...", "Ctrl+G", Cmd::GotoLine),
     ]},
     Menu { title: "Run", items: &[
         item("&Run / continue", "F5", Cmd::Run),

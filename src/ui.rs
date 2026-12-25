@@ -1,6 +1,11 @@
 //! Drawing: the classic blue desktop, double-line active window and drop shadows.
-use crate::app::{App, Dialog, Pane, MIN_SIZE};
-use crate::command::{HINTS, MENUS};
+use crate::{
+    app::{App, Pane, MIN_SIZE},
+    buffer::{cells, col_of, pos},
+    command::{HINTS, MENUS},
+    form::Form,
+    highlight::Kind,
+};
 use ratatui::{
     buffer::Buffer,
     layout::{Position, Rect},
@@ -27,6 +32,7 @@ impl Theme {
     fn dark(self) -> Color { self.c(0x555555, 240) }
     fn yellow(self) -> Color { self.c(0xFFFF55, 227) }
     fn white(self) -> Color { self.c(0xFFFFFF, 231) }
+    fn aqua(self) -> Color { self.c(0x55FFFF, 87) }
     fn lime(self) -> Color { self.c(0x55FF55, 83) }
 }
 
@@ -36,24 +42,16 @@ fn on(fg: Color, bg: Color) -> Style {
 
 pub fn draw(f: &mut Frame, app: &App, t: Theme) {
     let area = f.area();
-    let buf = f.buffer_mut();
     if app.too_small() {
         let msg = format!("Make the window at least {}x{}", MIN_SIZE.0, MIN_SIZE.1);
-        Paragraph::new(msg).style(on(t.yellow(), t.blue())).render(area, buf);
+        f.render_widget(Paragraph::new(msg).style(on(t.yellow(), t.blue())), area);
         return;
     }
+    let mut cursor = None;
+    let buf = f.buffer_mut();
     let l = app.layout();
     if let Some(r) = l.editor {
-        let inner = window(buf, r, &app.title, app, Pane::Editor, t);
-        let digits = app.lines.len().to_string().len().max(3);
-        let rows = app.lines.iter().enumerate().skip(app.scroll).take(inner.height as usize);
-        for (y, (i, text)) in rows.enumerate() {
-            let line = Line::from(vec![
-                Span::styled(format!("{:>digits$}  ", i + 1), on(t.gray(), t.blue())),
-                Span::styled(text.as_str(), on(t.yellow(), t.blue())),
-            ]);
-            buf.set_line(inner.x, inner.y + y as u16, &line, inner.width);
-        }
+        cursor = editor(buf, r, app, t).filter(|_| app.focus == Pane::Editor && app.menu.is_none());
     }
     if let Some(r) = l.watches {
         let inner = window(buf, r, "Watches", app, Pane::Watches, t);
@@ -68,9 +66,63 @@ pub fn draw(f: &mut Frame, app: &App, t: Theme) {
     if let Some((m, i)) = app.menu {
         drop_down(buf, app, m, i, t);
     }
-    if let Some(d) = app.dialog {
-        dialog(buf, area, d, t);
+    if let Some(form) = &app.form {
+        cursor = dialog(buf, app.desk(), form, t);
     }
+    if let Some(p) = cursor {
+        f.set_cursor_position(p);
+    }
+}
+
+/// Returns where the cursor is, if it is in view.
+fn editor(buf: &mut Buffer, r: Rect, app: &App, t: Theme) -> Option<Position> {
+    let doc = &app.doc;
+    let name: String = doc.name().chars().map(|c| if c.is_control() { '·' } else { c }).collect();
+    let inner = window(buf, r, &name, app, Pane::Editor, t);
+    let area = app.text_rect()?;
+    let (top, left) = doc.scroll;
+    let right = left + area.width as usize;
+    let digits = app.gutter() as usize - 2;
+    let selection = doc.buffer.selection();
+    for (y, (n, text)) in doc.buffer.lines().iter().enumerate().skip(top).take(area.height as usize).enumerate() {
+        let y = area.y + y as u16;
+        buf.set_string(inner.x, y, format!("{:>digits$}", n + 1), on(t.gray(), t.blue()));
+        let style = |byte: usize| {
+            if selection.is_some_and(|(a, b)| a <= pos(n, byte) && pos(n, byte) < b) {
+                return on(t.blue(), t.gray());
+            }
+            on(match app.highlight.kind(n, byte) {
+                Kind::Plain => t.yellow(),
+                Kind::Keyword => t.white(),
+                Kind::Comment => t.gray(),
+                Kind::String => t.aqua(),
+                Kind::Number => t.lime(),
+            }, t.blue())
+        };
+        let mut end = 0;
+        for c in cells(text).take_while(|c| c.col < right) {
+            end = c.col + c.width;
+            if end <= left {
+                continue;
+            }
+            let whole = c.col >= left && end <= right;
+            // A tab or wide character cut by an edge shows as blanks.
+            let blank = " ".repeat(end.min(right) - c.col.max(left));
+            let x = area.x + (c.col.max(left) - left) as u16;
+            buf.set_string(x, y, if whole { c.text } else { &blank }, style(c.byte));
+        }
+        // Show that a selection includes the line break.
+        if end >= left && end < right && selection.is_some_and(|(a, b)| a <= pos(n, text.len()) && b.line > n) {
+            buf.set_string(area.x + (end - left) as u16, y, " ", on(t.blue(), t.gray()));
+        }
+    }
+    let c = doc.buffer.cursor;
+    let col = col_of(&doc.buffer.lines()[c.line], c.col);
+    let mark = if doc.buffer.modified() { "*" } else { "" };
+    let at = Line::styled(format!(" {mark}{}:{} ", c.line + 1, col + 1), on(t.white(), t.blue()));
+    buf.set_line(r.x + 2, r.bottom() - 1, &at, r.width.saturating_sub(4));
+    ((top..top + area.height as usize).contains(&c.line) && (left..right).contains(&col))
+        .then(|| Position::new(area.x + (col - left) as u16, area.y + (c.line - top) as u16))
 }
 
 fn window(buf: &mut Buffer, r: Rect, title: &str, app: &App, pane: Pane, t: Theme) -> Rect {
@@ -179,38 +231,59 @@ fn drop_down(buf: &mut Buffer, app: &App, m: usize, selected: usize, t: Theme) {
     }
 }
 
-fn dialog(buf: &mut Buffer, area: Rect, d: Dialog, t: Theme) {
-    let (title, body): (&str, &[&str]) = match d {
-        Dialog::About => ("About", &["BIBI", concat!("Version ", env!("CARGO_PKG_VERSION")), "", "A Borland-style IDE for Python"]),
-        Dialog::Keys => ("Keys", &[
-            "F2  Save          F3  Open",
-            "F5  Run/continue  F6  Next pane",
-            "F7  Step into     F8  Step over",
-            "F4  To cursor     F9  Breakpoint",
-            "F10 Menu          ^Q  Exit",
-            "",
-            "On a Mac you may need fn+F-key.",
-        ]),
-    };
-    let w = 38.min(area.width);
-    let h = (body.len() as u16 + 4).min(area.height);
-    let r = Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h);
+/// Returns where the text cursor belongs, if an input field has the focus.
+fn dialog(buf: &mut Buffer, area: Rect, form: &Form, t: Theme) -> Option<Position> {
+    let l = form.layout(area);
     let base = on(t.black(), t.gray());
-    shadow(buf, r, t);
-    Clear.render(r, buf);
-    let block = Block::bordered()
+    shadow(buf, l.outer, t);
+    Clear.render(l.outer, buf);
+    Block::bordered()
         .border_type(BorderType::Double)
         .border_style(on(t.white(), t.gray()))
         .style(base)
-        .title_top(Line::from(format!(" {title} ")).centered());
-    let inner = block.inner(r);
-    block.render(r, buf);
-    let mut text = Paragraph::new(body.iter().map(|s| Line::from(*s)).collect::<Vec<_>>());
-    if d == Dialog::About {
-        text = text.centered();
+        .title_top(Line::from(format!(" {} ", form.title)).centered())
+        .render(l.outer, buf);
+    let body: Vec<_> = form.body.iter().map(|s| Line::from(s.as_str())).collect();
+    Paragraph::new(body).style(base).render(l.body, buf);
+
+    let mut cursor = None;
+    for (i, ((label, input), r)) in form.fields.iter().zip(&l.fields).enumerate() {
+        if r.is_empty() {
+            continue;
+        }
+        buf.set_string(l.outer.x + 2, r.y, label, base);
+        let field = on(t.yellow(), t.blue());
+        buf.set_string(r.x, r.y, " ".repeat(r.width as usize), field);
+        let (text, col) = input.view(r.width as usize);
+        let style = if input.fresh && i == form.focus { on(t.blue(), t.cyan()) } else { field };
+        buf.set_stringn(r.x, r.y, text, r.width as usize, style);
+        if i == form.focus {
+            cursor = Some(Position::new(r.x + col as u16, r.y));
+        }
     }
-    text.render(Rect { x: inner.x + 1, width: inner.width - 2, ..inner }, buf);
-    let ok = "   OK   ";
-    let at = Position::new(r.x + (w - ok.len() as u16) / 2, r.bottom() - 2);
-    buf.set_string(at.x, at.y, ok, on(t.white(), t.green()));
+    if let Some(files) = &form.files {
+        let list = on(t.black(), t.cyan());
+        let first = form.first_file(l.files.height as usize);
+        for (row, y) in (l.files.y..l.files.bottom()).enumerate() {
+            let i = first + row;
+            let style = if files.selected == Some(i) { on(t.white(), t.green()) } else { list };
+            buf.set_string(l.files.x, y, " ".repeat(l.files.width as usize), style);
+            if let Some(name) = files.shown.get(i) {
+                buf.set_stringn(l.files.x + 1, y, name, l.files.width as usize - 1, style);
+            }
+        }
+        let dir = format!(" {} ", files.dir.display());
+        buf.set_stringn(l.outer.x + 2, l.outer.bottom() - 1, dir, l.outer.width as usize - 4, base);
+    }
+    if let Some(on_) = form.case {
+        let style = if form.case_focused() { on(t.white(), t.green()) } else { base };
+        buf.set_string(l.case.x, l.case.y, format!("[{}] Match case", if on_ { "x" } else { " " }), style);
+    }
+    for (i, (label, r)) in form.buttons.iter().zip(&l.buttons).enumerate() {
+        // Without a focused button, Enter presses the first one.
+        let active = form.focused_button().unwrap_or(0) == i;
+        let style = if active { on(t.white(), t.green()) } else { on(t.black(), t.cyan()) };
+        buf.set_stringn(r.x, r.y, format!("  {label}  "), r.width as usize, style);
+    }
+    cursor
 }
