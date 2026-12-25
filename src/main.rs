@@ -7,6 +7,8 @@ mod document;
 mod form;
 mod highlight;
 mod runner;
+mod settings;
+mod theme;
 mod ui;
 #[cfg(test)]
 mod tests;
@@ -38,7 +40,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use ui::Theme;
+use settings::Settings;
 
 /// Everything that can wake the UI.
 pub enum Msg {
@@ -116,13 +118,12 @@ fn main() -> Result<()> {
         bail!("bibi needs to run in a terminal");
     }
     let file = args.first().map(PathBuf::from);
-    let (tx, rx) = sync_channel(64);
-    let mut app = App::new(Rect::default(), file.as_deref(), Clipboard::system(), tx.clone())?;
     let truecolor = std::env::var("COLORTERM").is_ok_and(|v| v == "truecolor" || v == "24bit");
-    let theme = Theme { truecolor };
+    let (tx, rx) = sync_channel(64);
+    let mut app = App::new(Rect::default(), file.as_deref(), Clipboard::system(), Settings::load(), truecolor, tx.clone())?;
 
     let guard = TerminalGuard::enter()?;
-    let result = catch_unwind(AssertUnwindSafe(|| run(&mut app, theme, tx, rx)));
+    let result = catch_unwind(AssertUnwindSafe(|| run(&mut app, tx, rx)));
     drop(guard);
     // `quit` means the user decided about unsaved work; anything else must not lose it.
     if !app.quit && app.doc.buffer.modified() {
@@ -135,7 +136,7 @@ fn main() -> Result<()> {
 }
 
 /// Returns when the user quits, or when the terminal goes away or a signal says stop.
-fn run(app: &mut App, theme: Theme, tx: SyncSender<Msg>, rx: Receiver<Msg>) -> Result<()> {
+fn run(app: &mut App, tx: SyncSender<Msg>, rx: Receiver<Msg>) -> Result<()> {
     let mut term = Terminal::new(CrosstermBackend::new(stdout()))?;
     spawn_sources(tx)?;
     while !app.quit {
@@ -143,7 +144,7 @@ fn run(app: &mut App, theme: Theme, tx: SyncSender<Msg>, rx: Receiver<Msg>) -> R
         let size = term.size()?;
         app.size = Rect::new(0, 0, size.width, size.height);
         app.prepare();
-        term.draw(|f| ui::draw(f, app, theme))?;
+        term.draw(|f| ui::draw(f, app))?;
         #[cfg(debug_assertions)]
         if std::env::var_os("BIBI_TEST_PANIC").is_some() && app.doc.buffer.modified() {
             panic!("test panic");

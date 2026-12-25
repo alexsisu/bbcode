@@ -7,6 +7,8 @@ use crate::{
     document::Document,
     form::{resolve, Files, Form, FormKind, Input, Outcome, Then},
     highlight::Highlighter,
+    settings::Settings,
+    theme::Theme,
     runner::{find_python, pythons_on_path, ErrorAt, Runner},
     Msg,
 };
@@ -27,6 +29,8 @@ pub enum Pane { Editor, Output, Watches }
 
 pub struct App {
     pub size: Rect,
+    pub theme: Theme,
+    settings: Settings,
     pub focus: Pane,
     pub zoomed: bool,
     pub show_watches: bool,
@@ -81,13 +85,13 @@ pub struct Layout {
 pub const MIN_SIZE: (u16, u16) = (40, 12);
 
 impl App {
-    pub fn new(size: Rect, file: Option<&Path>, clipboard: Clipboard, tx: SyncSender<Msg>) -> Result<Self> {
+    pub fn new(size: Rect, file: Option<&Path>, clipboard: Clipboard, settings: Settings, truecolor: bool, tx: SyncSender<Msg>) -> Result<Self> {
         let doc = match file {
             Some(p) => Document::open(p)?,
             None => Document::untitled(),
         };
         Ok(App {
-            size, focus: Pane::Editor, zoomed: false, show_watches: true, menu: None, form: None,
+            size, theme: Theme::new(settings.theme, truecolor), settings, focus: Pane::Editor, zoomed: false, show_watches: true, menu: None, form: None,
             message: None, doc, highlight: Highlighter::new()?, clipboard,
             debugger: None, debugpy: debugger::debugpy_installed(), installing: false, after_install: None, started_from: None,
             settle: None, other_breakpoints: Breakpoints::new(), watches: vec![], side_row: 0, side_scroll: 0,
@@ -311,6 +315,13 @@ impl App {
                 None => self.message = Some("The last run had no error".into()),
             },
             Cmd::Menu => self.menu = Some((0, 0)),
+            Cmd::Theme(name) => {
+                self.theme = self.theme.with(name);
+                self.settings.theme = name;
+                if let Err(e) = self.settings.save() {
+                    self.message = Some(format!("The theme will not be remembered: {e}"));
+                }
+            }
             Cmd::Keys => self.info("Keys", KEYS),
             Cmd::About => self.info("About", &[
                 concat!("BIBI ", env!("CARGO_PKG_VERSION")),

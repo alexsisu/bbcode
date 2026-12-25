@@ -1,4 +1,5 @@
 //! Every action the IDE can take, the menus that list them and the keys that trigger them.
+use crate::theme::ThemeName;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -9,6 +10,7 @@ pub enum Cmd {
     Run, Stop, UserScreen, GotoError,
     RunToCursor, StepInto, StepOver, StepOut, Pause, ToggleBreakpoint, ClearBreakpoints, AddWatch,
     Menu, NextPane, Zoom, ToggleWatches,
+    Theme(ThemeName),
     Keys, About,
 }
 
@@ -111,6 +113,10 @@ pub const MENUS: &[Menu] = &[
         item("&Next pane", "F6", Cmd::NextPane),
         item("&Zoom pane", "", Cmd::Zoom),
         item("&Watches pane", "", Cmd::ToggleWatches),
+        SEP,
+        item("Theme: &terminal colors", "", Cmd::Theme(ThemeName::Terminal)),
+        item("Theme: &Midnight Commander", "", Cmd::Theme(ThemeName::Commander)),
+        item("Theme: &Borland blue", "", Cmd::Theme(ThemeName::Borland)),
     ]},
     Menu { title: "Help", items: &[
         item("&Keys", "F1", Cmd::Keys),

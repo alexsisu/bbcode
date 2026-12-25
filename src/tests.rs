@@ -1,4 +1,4 @@
-use crate::{Msg, app::*, buffer::pos, clipboard::Clipboard, command::*, ui::{self, Theme}};
+use crate::{Msg, app::*, buffer::pos, clipboard::Clipboard, command::*, settings::Settings, theme::ThemeName, ui};
 use ratatui::{
     backend::TestBackend,
     crossterm::event::*,
@@ -11,7 +11,7 @@ use std::{
 };
 
 fn app(w: u16, h: u16) -> App {
-    App::new(Rect::new(0, 0, w, h), None, Clipboard::private(), sync_channel(1).0).unwrap()
+    App::new(Rect::new(0, 0, w, h), None, Clipboard::private(), Settings::from_file(None), true, sync_channel(1).0).unwrap()
 }
 fn key(a: &mut App, code: KeyCode) {
     a.event(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
@@ -25,7 +25,7 @@ const UP: MouseEventKind = MouseEventKind::Up(MouseButton::Left);
 fn screen(a: &mut App) -> String {
     a.prepare();
     let mut t = Terminal::new(TestBackend::new(a.size.width, a.size.height)).unwrap();
-    t.draw(|f| ui::draw(f, a, Theme { truecolor: true })).unwrap();
+    t.draw(|f| ui::draw(f, a)).unwrap();
     t.backend().to_string()
 }
 
@@ -180,7 +180,7 @@ fn unsaved_work_is_guarded() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("a.py");
     std::fs::write(&p, "x").unwrap();
-    let mut a = App::new(Rect::new(0, 0, 80, 24), Some(&p), Clipboard::private(), sync_channel(1).0).unwrap();
+    let mut a = App::new(Rect::new(0, 0, 80, 24), Some(&p), Clipboard::private(), Settings::from_file(None), true, sync_channel(1).0).unwrap();
     typed(&mut a, "1");
     ctrl(&mut a, 'q');
     assert!(!a.quit && title(&a) == "Unsaved changes");
@@ -286,7 +286,7 @@ impl Run {
         let p = dir.path().join("prog.py");
         std::fs::write(&p, src).unwrap();
         let (tx, rx) = sync_channel(64);
-        let a = App::new(Rect::new(0, 0, 80, 24), Some(&p), Clipboard::private(), tx).unwrap();
+        let a = App::new(Rect::new(0, 0, 80, 24), Some(&p), Clipboard::private(), Settings::from_file(None), true, tx).unwrap();
         Run { a, rx, dir }
     }
     /// Feed messages until the screen satisfies `ok`.
@@ -579,4 +579,21 @@ fn gutter_click_sets_breakpoint() {
     mouse(&mut r.a, DOWN, t.x - 3, t.y + 1);
     assert!(r.a.doc.buffer.breakpoints().contains(&1));
     assert!(screen(&mut r.a).contains("2● y = 2"));
+}
+
+#[test]
+fn themes_switch_and_every_role_is_opaque() {
+    for name in ThemeName::ALL {
+        let mut a = app(80, 24);
+        a.run(Cmd::Theme(name));
+        assert_eq!(a.theme.name, name);
+        a.run(Cmd::Menu);
+        a.menu = Some((5, 0));
+        assert!(screen(&mut a).contains("✓"));
+        // A style without a background would let old text's colours show through.
+        let t = &a.theme;
+        for s in [t.text, t.keyword, t.selection, t.side, t.output, t.bar, t.dialog, t.picked, t.field, t.exec, t.alert] {
+            assert!(s.fg.is_some() && s.bg.is_some(), "{name:?}");
+        }
+    }
 }
