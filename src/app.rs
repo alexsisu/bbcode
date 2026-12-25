@@ -6,14 +6,18 @@ use crate::{
     document::Document,
     form::{resolve, Files, Form, FormKind, Input, Outcome, Then},
     highlight::Highlighter,
+    runner::{ErrorAt, Runner},
+    Msg,
 };
 use anyhow::Result;
+use portable_pty::ExitStatus;
 use ratatui::crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use ratatui::layout::{Position, Rect};
+use ratatui::layout::{Margin, Position, Rect};
 use std::{
     path::{Path, PathBuf},
+    sync::mpsc::SyncSender,
     time::{Duration, Instant},
 };
 
@@ -31,6 +35,13 @@ pub struct App {
     pub message: Option<String>,
     pub doc: Document,
     pub highlight: Highlighter,
+    pub runner: Option<Runner>,
+    /// Why the last run failed.
+    error: Option<ErrorAt>,
+    /// Line to show in red, while the text is still at this revision.
+    error_mark: Option<(usize, u64)>,
+    runs: u64,
+    tx: SyncSender<Msg>,
     clipboard: Clipboard,
     /// Last search: needle, replacement, match case.
     search: (String, String, bool),
@@ -50,7 +61,7 @@ pub struct Layout {
 pub const MIN_SIZE: (u16, u16) = (40, 12);
 
 impl App {
-    pub fn new(size: Rect, file: Option<&Path>, clipboard: Clipboard) -> Result<Self> {
+    pub fn new(size: Rect, file: Option<&Path>, clipboard: Clipboard, tx: SyncSender<Msg>) -> Result<Self> {
         let doc = match file {
             Some(p) => Document::open(p)?,
             None => Document::untitled(),
@@ -58,6 +69,7 @@ impl App {
         Ok(App {
             size, focus: Pane::Editor, zoomed: false, show_watches: true, menu: None, form: None,
             message: None, doc, highlight: Highlighter::new()?, clipboard,
+            runner: None, error: None, error_mark: None, runs: 0, tx,
             search: Default::default(), follow: true, last_click: None, selecting: false, quit: false,
         })
     }
@@ -135,10 +147,17 @@ impl App {
         Some(Rect::new(r.x + 1 + g, r.y + 1, r.width.saturating_sub(2 + g), r.height.saturating_sub(2)))
     }
 
+    pub fn output_rect(&self) -> Option<Rect> {
+        self.layout().output.map(|r| r.inner(Margin::new(1, 1)))
+    }
+
     /// Bring scrolling and colours up to date; call before drawing.
     pub fn prepare(&mut self) {
         if self.too_small() {
             return;
+        }
+        if let (Some(r), Some(run)) = (self.output_rect(), &mut self.runner) {
+            run.resize((r.height, r.width));
         }
         let Some(r) = self.text_rect() else { return };
         let (h, w) = (r.height as usize, r.width as usize);
@@ -216,6 +235,18 @@ impl App {
                 f.fields.push(("Line", Input::new("")));
                 self.form = Some(f);
             }
+            Cmd::Run => self.start_run(),
+            Cmd::Stop => match self.runner.as_ref().filter(|r| r.running()) {
+                Some(r) => {
+                    r.stop();
+                    self.message = Some("Stopping...".into());
+                }
+                None => self.message = Some("Nothing is running".into()),
+            },
+            Cmd::GotoError => match self.error.clone() {
+                Some(e) => self.visit(e.path, e.line),
+                None => self.message = Some("The last run had no error".into()),
+            },
             Cmd::Menu => self.menu = Some((0, 0)),
             Cmd::Keys => self.info("Keys", KEYS),
             Cmd::About => self.info("About", &[
@@ -272,15 +303,31 @@ impl App {
     fn proceed(&mut self, then: Then) {
         let doc = match then {
             Then::Exit => {
-                self.quit = true;
+                match self.runner.as_ref().filter(|r| r.running()) {
+                    Some(r) => {
+                        let mut f = Form::new(FormKind::StopAndExit, "Still running", &["Stop and exit", "Cancel"]);
+                        f.body = vec![format!("{} is still running.", file_name(&r.script))];
+                        self.form = Some(f);
+                    }
+                    None => self.quit = true,
+                }
                 return;
             }
+            Then::Run => return self.launch(),
             Then::New => Document::untitled(),
             Then::Open(p) => match Document::open(&p) {
                 Ok(d) => d,
                 Err(e) => return self.fail(e),
             },
+            Then::OpenAt(p, line) => match Document::open(&p) {
+                Ok(mut d) => {
+                    d.buffer.goto_line(line);
+                    d
+                }
+                Err(e) => return self.fail(e),
+            },
         };
+        self.error_mark = None;
         self.doc = doc;
         self.highlight.reset();
         self.focus = Pane::Editor;
@@ -344,6 +391,106 @@ impl App {
         }
     }
 
+    // ---- running ----
+
+    fn start_run(&mut self) {
+        if self.runner.as_ref().is_some_and(Runner::running) {
+            self.message = Some("Already running; Ctrl+F2 stops it".into());
+            return;
+        }
+        // Python reads the file, so the file has to be what is on screen.
+        let on_disk = self.doc.path.as_deref().is_some_and(Path::is_file);
+        if self.doc.buffer.modified() || !on_disk {
+            return self.save(Some(Then::Run));
+        }
+        if self.doc.changed_on_disk() {
+            let (path, line) = (self.doc.path.clone(), self.doc.buffer.cursor.line + 1);
+            match path.map(|p| Document::open(&p)) {
+                Some(Ok(mut d)) => {
+                    d.buffer.goto_line(line);
+                    self.doc = d;
+                    self.highlight.reset();
+                }
+                Some(Err(e)) => return self.fail(e),
+                None => return,
+            }
+        }
+        self.launch();
+    }
+
+    fn launch(&mut self) {
+        let Some(path) = self.doc.path.clone() else { return };
+        self.runs += 1;
+        self.error = None;
+        self.error_mark = None;
+        self.message = None;
+        self.runner = None; // the old terminal closes before the new one opens
+        if self.zoomed {
+            self.focus = Pane::Output;
+        }
+        let size = self.output_rect().map_or((24, 80), |r| (r.height.max(1), r.width.max(1)));
+        match Runner::start(&path, size, self.runs, self.tx.clone()) {
+            Ok(r) => {
+                self.runner = Some(r);
+                self.focus = Pane::Output; // so input() just works
+            }
+            Err(e) => self.fail(e),
+        }
+    }
+
+    pub fn output(&mut self, id: u64, bytes: &[u8]) {
+        if let Some(r) = self.runner.as_mut().filter(|r| r.id() == id) {
+            r.output(bytes);
+        }
+    }
+
+    pub fn exited(&mut self, id: u64, status: ExitStatus) {
+        let Some(r) = self.runner.as_mut().filter(|r| r.id() == id) else { return };
+        let name = file_name(&r.script);
+        let ok = status.success();
+        let signal = status.signal().map(String::from);
+        let code = status.exit_code();
+        r.ended = Some(status);
+        self.error = if ok || signal.is_some() { None } else { r.error() };
+        // Keys typed for the program must not land in the source, so the focus stays put.
+        let back = if self.focus == Pane::Output { ". Esc returns to the editor" } else { "" };
+        self.message = Some(match (&self.error, signal) {
+            (Some(e), _) if self.doc.path.as_ref() == Some(&e.path) => {
+                if self.focus == Pane::Output && !self.doc.buffer.modified() {
+                    let (line, text) = (e.line, e.text.clone());
+                    self.mark_error(line);
+                    format!("Line {line}: {text}{back}")
+                } else {
+                    format!("Line {}: {}. Ctrl+E goes there", e.line, e.text)
+                }
+            }
+            (Some(e), _) => format!("{} line {}: {}. Ctrl+E goes there", file_name(&e.path), e.line, e.text),
+            (None, Some(s)) => format!("{name} was stopped ({s}){back}"),
+            (None, None) => format!("{name} finished, exit code {code}{back}"),
+        });
+    }
+
+    fn mark_error(&mut self, line: usize) {
+        self.doc.buffer.goto_line(line);
+        self.error_mark = Some((self.doc.buffer.cursor.line, self.doc.buffer.revision()));
+        self.follow = true;
+    }
+
+    /// Line to draw in red, if the text has not changed since it was marked.
+    pub fn error_line(&self) -> Option<usize> {
+        self.error_mark.filter(|(_, rev)| *rev == self.doc.buffer.revision()).map(|(l, _)| l)
+    }
+
+    /// Show a line of a file, opening it if needed.
+    fn visit(&mut self, path: PathBuf, line: usize) {
+        if self.doc.path.as_ref() == Some(&path) {
+            self.focus = Pane::Editor;
+            self.mark_error(line);
+        } else {
+            self.guard(Then::OpenAt(path, line));
+        }
+    }
+
     // ---- searching ----
 
     fn search_form(&mut self, cmd: Cmd) {
@@ -382,6 +529,7 @@ impl App {
         self.message = None;
         match f.kind.clone() {
             FormKind::Info => {}
+            FormKind::StopAndExit => self.quit = true,
             FormKind::Open => {
                 let Some(files) = &f.files else { return };
                 let path = files.picked(f.text(0));
@@ -492,6 +640,8 @@ impl App {
             Event::Paste(text) => {
                 if let Some(f) = &mut self.form {
                     f.paste(&text);
+                } else if let Some(r) = self.program() {
+                    r.paste(&text);
                 } else if self.focus == Pane::Editor && self.menu.is_none() {
                     self.doc.buffer.insert(&text);
                     self.follow = true;
@@ -533,13 +683,43 @@ impl App {
         if let Some((m, i)) = self.menu {
             return self.menu_key(k, m, i);
         }
+        // A running program gets every key except the function keys (and Ctrl+Q, above).
+        if !matches!(k.code, KeyCode::F(_)) {
+            if let Some(r) = self.program() {
+                match k.code {
+                    KeyCode::PageUp if k.modifiers == KeyModifiers::SHIFT => r.scroll(5),
+                    KeyCode::PageDown if k.modifiers == KeyModifiers::SHIFT => r.scroll(-5),
+                    _ => r.key(k),
+                }
+                self.message = None;
+                return;
+            }
+        }
         if let Some(cmd) = cmd.filter(|c| self.focus == Pane::Editor || !c.edits()) {
             return self.run(cmd);
         }
         self.message = None;
         if self.focus == Pane::Editor {
             self.edit_key(k);
+        } else if k.code == KeyCode::Esc {
+            self.focus = Pane::Editor;
+        } else if let (Pane::Output, Some(r)) = (self.focus, &mut self.runner) {
+            match k.code {
+                KeyCode::Up => r.scroll(1),
+                KeyCode::Down => r.scroll(-1),
+                KeyCode::PageUp => r.scroll(10),
+                KeyCode::PageDown => r.scroll(-10),
+                KeyCode::Home => r.scroll(isize::MAX),
+                KeyCode::End => r.scroll(isize::MIN),
+                _ => {}
+            }
         }
+    }
+
+    /// The running program, if it is what the keyboard is talking to.
+    fn program(&mut self) -> Option<&mut Runner> {
+        let listening = self.focus == Pane::Output && self.menu.is_none() && self.form.is_none();
+        self.runner.as_mut().filter(|r| listening && r.running())
     }
 
     fn edit_key(&mut self, k: KeyEvent) {
@@ -700,6 +880,11 @@ impl App {
         match m.kind {
             MouseEventKind::ScrollUp if matches!(hit, Some((Pane::Editor, _))) => self.wheel(-3),
             MouseEventKind::ScrollDown if matches!(hit, Some((Pane::Editor, _))) => self.wheel(3),
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if matches!(hit, Some((Pane::Output, _))) => {
+                if let Some(r) = &mut self.runner {
+                    r.scroll(if m.kind == MouseEventKind::ScrollUp { 3 } else { -3 });
+                }
+            }
             _ if click => {
                 if let Some((pane, r)) = hit {
                     self.focus = pane;
@@ -709,6 +894,12 @@ impl App {
                         self.run(Cmd::Close);
                     } else if pane == Pane::Editor && at.y > r.y && at.y + 1 < r.bottom() {
                         self.text_click(at.x, at.y);
+                    } else if pane == Pane::Output && at.y > r.y && at.y + 1 < r.bottom() {
+                        // Clicking a traceback line opens that place.
+                        let to = self.runner.as_ref().and_then(|run| run.reference(&run.line_at(at.y - r.y - 1)));
+                        if let Some((path, line)) = to {
+                            self.visit(path, line);
+                        }
                     }
                 } else if self.message.is_some() {
                     self.message = None; // the hints are covered; first click reveals them
@@ -724,6 +915,10 @@ impl App {
     }
 }
 
+fn file_name(p: &Path) -> String {
+    p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned()
+}
+
 const KEYS: &[&str] = &[
     "F2  Save            F3  Open",
     "F5  Run/continue    F6  Next pane",
@@ -734,6 +929,7 @@ const KEYS: &[&str] = &[
     "^Z ^Y  Undo, redo   ^X ^C ^V  Clipboard",
     "^F ^L  Find, next   ^R  Replace",
     "^G  Go to line      Shift+arrows  Select",
+    "^F2 Stop program    ^E  Go to error",
     "",
     "On a Mac you may need fn+F-key.",
 ];

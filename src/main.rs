@@ -5,6 +5,7 @@ mod command;
 mod document;
 mod form;
 mod highlight;
+mod runner;
 mod ui;
 #[cfg(test)]
 mod tests;
@@ -12,6 +13,7 @@ mod tests;
 use anyhow::{bail, Result};
 use app::App;
 use clipboard::Clipboard;
+use portable_pty::ExitStatus;
 use ratatui::{
     backend::CrosstermBackend,
     crossterm::{
@@ -30,17 +32,21 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc::{channel, Receiver, Sender},
+        mpsc::{sync_channel, Receiver, SyncSender},
     },
     thread,
+    time::{Duration, Instant},
 };
 use ui::Theme;
 
-/// Everything that can wake the UI. Program output and debugger messages will join here.
-enum Msg {
+/// Everything that can wake the UI. Debugger messages will join here.
+pub enum Msg {
     Input(Event),
     InputClosed,
     Terminate,
+    /// From the run with this number.
+    Output(u64, Vec<u8>),
+    Exited(u64, ExitStatus),
 }
 
 /// Runs once: leaving the alternate screen again would move the cursor back over a panic message.
@@ -76,7 +82,7 @@ impl Drop for TerminalGuard {
     }
 }
 
-fn spawn_sources(tx: Sender<Msg>) -> Result<()> {
+fn spawn_sources(tx: SyncSender<Msg>) -> Result<()> {
     let mut signals = Signals::new([SIGTERM, SIGHUP, SIGINT])?;
     let sig = tx.clone();
     thread::spawn(move || {
@@ -104,12 +110,13 @@ fn main() -> Result<()> {
         bail!("bibi needs to run in a terminal");
     }
     let file = args.first().map(PathBuf::from);
-    let mut app = App::new(Rect::default(), file.as_deref(), Clipboard::system())?;
+    let (tx, rx) = sync_channel(64);
+    let mut app = App::new(Rect::default(), file.as_deref(), Clipboard::system(), tx.clone())?;
     let truecolor = std::env::var("COLORTERM").is_ok_and(|v| v == "truecolor" || v == "24bit");
     let theme = Theme { truecolor };
 
     let guard = TerminalGuard::enter()?;
-    let result = catch_unwind(AssertUnwindSafe(|| run(&mut app, theme)));
+    let result = catch_unwind(AssertUnwindSafe(|| run(&mut app, theme, tx, rx)));
     drop(guard);
     // `quit` means the user decided about unsaved work; anything else must not lose it.
     if !app.quit && app.doc.buffer.modified() {
@@ -122,9 +129,8 @@ fn main() -> Result<()> {
 }
 
 /// Returns when the user quits, or when the terminal goes away or a signal says stop.
-fn run(app: &mut App, theme: Theme) -> Result<()> {
+fn run(app: &mut App, theme: Theme, tx: SyncSender<Msg>, rx: Receiver<Msg>) -> Result<()> {
     let mut term = Terminal::new(CrosstermBackend::new(stdout()))?;
-    let (tx, rx): (_, Receiver<Msg>) = channel();
     spawn_sources(tx)?;
     while !app.quit {
         term.autoresize()?;
@@ -136,14 +142,17 @@ fn run(app: &mut App, theme: Theme) -> Result<()> {
         if std::env::var_os("BIBI_TEST_PANIC").is_some() && app.doc.buffer.modified() {
             panic!("test panic");
         }
-        // Handle a burst (held key, mouse drag) as one redraw.
+        // Handle a burst as one redraw, but keep drawing if a program never stops printing.
+        let start = Instant::now();
         let mut next = Some(rx.recv()?);
         while let Some(msg) = next {
             match msg {
                 Msg::Input(ev) => app.event(ev),
+                Msg::Output(id, bytes) => app.output(id, &bytes),
+                Msg::Exited(id, status) => app.exited(id, status),
                 Msg::InputClosed | Msg::Terminate => return Ok(()),
             }
-            next = if app.quit { None } else { rx.try_recv().ok() };
+            next = if app.quit || start.elapsed() > Duration::from_millis(16) { None } else { rx.try_recv().ok() };
         }
     }
     Ok(())

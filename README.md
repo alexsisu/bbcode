@@ -12,7 +12,7 @@ Keys: F1 lists them, F10 opens the menu. On a Mac you may need fn+F-key.
 - [x] debugpy spike (`spike/debugpy`, findings in its README)
 - [x] 1. Shell: menus, panes, mouse, theme, terminal restore
 - [x] 2. Editor: open/save, selection, clipboard, undo, search, highlighting
-- [ ] 3. Run: interactive output, stop, `.venv` detection, traceback jump
+- [x] 3. Run: interactive output, stop, `.venv` detection, traceback jump
 - [ ] 4. Debug: breakpoints, stepping, variables, call stack, watches
 - [ ] 5. Polish: multiple files, ruff, config, Homebrew
 
@@ -20,5 +20,9 @@ Keys: F1 lists them, F10 opens the menu. On a Mac you may need fn+F-key.
 
 - All text changes go through `Buffer::splice`; breakpoints must be shifted there.
 - The debugger runs the saved file, so "modified since run" has to be visible.
-- Ctrl+C is Copy in the editor; with the output pane focused it should interrupt the program.
+- While a program runs with the output pane focused, it gets every key except F-keys, Alt+menu
+  letters and Ctrl+Q. Ctrl+C interrupts it.
+- Programs start in the script's folder, with the nearest `.venv` or `venv` above it, then
+  `$VIRTUAL_ENV`, then `python3` on PATH.
+- vt100 loses rows when it shrinks, so `Runner` replays its raw log (last 1-2 MB) on resize.
 - If the IDE is killed or crashes, unsaved work goes to `<file>.recovered1` beside the original.

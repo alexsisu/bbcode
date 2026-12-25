@@ -23,6 +23,25 @@ impl Theme {
     fn c(self, rgb: u32, index: u8) -> Color {
         if self.truecolor { Color::from_u32(rgb) } else { Color::Indexed(index) }
     }
+    /// A program's colour. The basic 16 use the DOS palette.
+    fn terminal(self, c: vt100::Color, default: Color) -> Color {
+        const DOS: [u32; 16] = [
+            0x000000, 0xAA0000, 0x00AA00, 0xAA5500, 0x0000AA, 0xAA00AA, 0x00AAAA, 0xAAAAAA,
+            0x555555, 0xFF5555, 0x55FF55, 0xFFFF55, 0x5555FF, 0xFF55FF, 0x55FFFF, 0xFFFFFF,
+        ];
+        match c {
+            vt100::Color::Default => default,
+            vt100::Color::Idx(i) => match DOS.get(i as usize) {
+                Some(rgb) => self.c(*rgb, i),
+                None => Color::Indexed(i),
+            },
+            vt100::Color::Rgb(r, g, b) if self.truecolor => Color::Rgb(r, g, b),
+            vt100::Color::Rgb(r, g, b) => {
+                let step = |v: u8| (v as u16 * 5 / 255) as u8;
+                Color::Indexed(16 + 36 * step(r) + 6 * step(g) + step(b))
+            }
+        }
+    }
     fn black(self) -> Color { self.c(0x000000, 16) }
     fn blue(self) -> Color { self.c(0x0000AA, 19) }
     fn green(self) -> Color { self.c(0x00AA00, 34) }
@@ -58,8 +77,7 @@ pub fn draw(f: &mut Frame, app: &App, t: Theme) {
         buf.set_stringn(inner.x + 1, inner.y, "No watches", inner.width as usize - 1, on(t.black(), t.cyan()));
     }
     if let Some(r) = l.output {
-        let inner = window(buf, r, "Output", app, Pane::Output, t);
-        buf.set_stringn(inner.x, inner.y, "Program output will appear here.", inner.width as usize, on(t.dark(), t.black()));
+        cursor = cursor.or(output(buf, r, app, t));
     }
     menu_bar(buf, app, t);
     status_bar(buf, app, t);
@@ -72,6 +90,47 @@ pub fn draw(f: &mut Frame, app: &App, t: Theme) {
     if let Some(p) = cursor {
         f.set_cursor_position(p);
     }
+}
+
+/// The program's terminal. Returns where its cursor is while it takes input.
+fn output(buf: &mut Buffer, r: Rect, app: &App, t: Theme) -> Option<Position> {
+    let Some(run) = &app.runner else {
+        let inner = window(buf, r, "Output", app, Pane::Output, t);
+        buf.set_stringn(inner.x, inner.y, "Press F5 to run your program.", inner.width as usize, on(t.gray(), t.black()));
+        return None;
+    };
+    let state = match &run.ended {
+        None => format!("running, {}", run.python),
+        Some(s) => s.signal().map_or(format!("exit code {}", s.exit_code()), String::from),
+    };
+    let screen = run.screen();
+    let back = screen.scrollback();
+    let mut title = format!("Output: {state}");
+    if back > 0 {
+        title += &format!(", {back} lines back");
+    }
+    let inner = window(buf, r, &title, app, Pane::Output, t);
+    let (rows, cols) = screen.size();
+    for y in 0..rows.min(inner.height) {
+        for x in 0..cols.min(inner.width) {
+            let Some(c) = screen.cell(y, x).filter(|c| !c.is_wide_continuation()) else { continue };
+            let mut style = on(t.terminal(c.fgcolor(), t.gray()), t.terminal(c.bgcolor(), t.black()));
+            for (set, m) in [
+                (c.bold(), Modifier::BOLD), (c.dim(), Modifier::DIM), (c.italic(), Modifier::ITALIC),
+                (c.underline(), Modifier::UNDERLINED), (c.inverse(), Modifier::REVERSED),
+            ] {
+                if set {
+                    style = style.add_modifier(m);
+                }
+            }
+            let text = if c.has_contents() { c.contents() } else { " " };
+            buf.set_stringn(inner.x + x, inner.y + y, text, (inner.width - x) as usize, style);
+        }
+    }
+    let (y, x) = screen.cursor_position();
+    let typing = app.focus == Pane::Output && app.menu.is_none() && run.running() && back == 0 && !screen.hide_cursor();
+    (typing && y < inner.height && inner.width > 0)
+        .then(|| Position::new(inner.x + x.min(inner.width - 1), inner.y + y))
 }
 
 /// Returns where the cursor is, if it is in view.
@@ -87,7 +146,14 @@ fn editor(buf: &mut Buffer, r: Rect, app: &App, t: Theme) -> Option<Position> {
     for (y, (n, text)) in doc.buffer.lines().iter().enumerate().skip(top).take(area.height as usize).enumerate() {
         let y = area.y + y as u16;
         buf.set_string(inner.x, y, format!("{:>digits$}", n + 1), on(t.gray(), t.blue()));
+        let failed = app.error_line() == Some(n);
+        if failed {
+            buf.set_style(Rect::new(inner.x, y, inner.width, 1), on(t.white(), t.red()));
+        }
         let style = |byte: usize| {
+            if failed {
+                return on(t.white(), t.red());
+            }
             if selection.is_some_and(|(a, b)| a <= pos(n, byte) && pos(n, byte) < b) {
                 return on(t.blue(), t.gray());
             }

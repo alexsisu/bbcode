@@ -6,7 +6,7 @@ pub enum Cmd {
     New, Open, Save, SaveAs, Close, Exit,
     Undo, Redo, Cut, Copy, Paste, SelectAll,
     Find, FindNext, Replace, GotoLine,
-    Run, Stop, UserScreen,
+    Run, Stop, UserScreen, GotoError,
     RunToCursor, StepInto, StepOver, ToggleBreakpoint, AddWatch,
     Menu, NextPane, Zoom, ToggleWatches,
     Keys, About,
@@ -17,7 +17,6 @@ impl Cmd {
     pub fn pending(self) -> Option<&'static str> {
         use Cmd::*;
         match self {
-            Run | Stop => Some("milestone 3, running programs"),
             RunToCursor | StepInto | StepOver | ToggleBreakpoint | AddWatch => {
                 Some("milestone 4, the debugger")
             }
@@ -47,7 +46,7 @@ impl Cmd {
             (KeyModifiers::CONTROL, KeyCode::Char(c)) => match c {
                 'q' => Exit, 's' => Save, 'n' => New, 'o' => Open,
                 'z' => Undo, 'y' => Redo, 'x' => Cut, 'c' => Copy, 'v' => Paste, 'a' => SelectAll,
-                'f' => Find, 'l' => FindNext, 'r' => Replace, 'g' => GotoLine,
+                'f' => Find, 'l' => FindNext, 'r' => Replace, 'g' => GotoLine, 'e' => GotoError,
                 _ => return None,
             },
             _ => return None,
@@ -104,6 +103,7 @@ pub const MENUS: &[Menu] = &[
         item("&Stop", "Ctrl+F2", Cmd::Stop),
         SEP,
         item("&User screen", "Alt+F5", Cmd::UserScreen),
+        item("Go to &error", "Ctrl+E", Cmd::GotoError),
     ]},
     Menu { title: "Debug", items: &[
         item("Step &into", "F7", Cmd::StepInto),

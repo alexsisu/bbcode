@@ -9,7 +9,7 @@ use unicode_width::UnicodeWidthStr;
 
 /// What to carry on with once unsaved work has been dealt with.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Then { Exit, New, Open(PathBuf) }
+pub enum Then { Exit, New, Open(PathBuf), OpenAt(PathBuf, usize), Run }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum FormKind {
@@ -19,6 +19,7 @@ pub enum FormKind {
     /// Save over a file that exists (`Some`) or that changed on disk (`None`).
     Overwrite(Option<PathBuf>, Option<Then>),
     Unsaved(Then),
+    StopAndExit,
     Find,
     Replace,
     Goto,

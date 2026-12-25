@@ -1,13 +1,17 @@
-use crate::{app::*, buffer::pos, clipboard::Clipboard, command::*, ui::{self, Theme}};
+use crate::{Msg, app::*, buffer::pos, clipboard::Clipboard, command::*, ui::{self, Theme}};
 use ratatui::{
     backend::TestBackend,
     crossterm::event::*,
     layout::Rect,
     Terminal,
 };
+use std::{
+    sync::mpsc::{sync_channel, Receiver},
+    time::{Duration, Instant},
+};
 
 fn app(w: u16, h: u16) -> App {
-    App::new(Rect::new(0, 0, w, h), None, Clipboard::private()).unwrap()
+    App::new(Rect::new(0, 0, w, h), None, Clipboard::private(), sync_channel(1).0).unwrap()
 }
 fn key(a: &mut App, code: KeyCode) {
     a.event(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
@@ -116,8 +120,8 @@ fn panes_focus_zoom_and_user_screen() {
 #[test]
 fn unbuilt_commands_say_so() {
     let mut a = app(80, 24);
-    key(&mut a, KeyCode::F(5));
-    assert!(screen(&mut a).contains("Not built yet: comes with milestone 3"));
+    key(&mut a, KeyCode::F(9));
+    assert!(screen(&mut a).contains("Not built yet: comes with milestone 4"));
 }
 
 fn ctrl(a: &mut App, c: char) {
@@ -183,7 +187,7 @@ fn unsaved_work_is_guarded() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("a.py");
     std::fs::write(&p, "x").unwrap();
-    let mut a = App::new(Rect::new(0, 0, 80, 24), Some(&p), Clipboard::private()).unwrap();
+    let mut a = App::new(Rect::new(0, 0, 80, 24), Some(&p), Clipboard::private(), sync_channel(1).0).unwrap();
     typed(&mut a, "1");
     ctrl(&mut a, 'q');
     assert!(!a.quit && title(&a) == "Unsaved changes");
@@ -272,4 +276,146 @@ fn view_follows_cursor_but_not_wheel() {
     typed(&mut a, "x".repeat(200).as_str());
     let s = screen(&mut a);
     assert!(s.contains("xxx") && !s.contains("line2 "), "{s}");
+}
+
+// ---- running real Python ----
+
+struct Run { a: App, rx: Receiver<Msg>, dir: tempfile::TempDir }
+
+impl Run {
+    fn new(src: &str) -> Run {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("prog.py");
+        std::fs::write(&p, src).unwrap();
+        let (tx, rx) = sync_channel(64);
+        let a = App::new(Rect::new(0, 0, 80, 24), Some(&p), Clipboard::private(), tx).unwrap();
+        let mut r = Run { a, rx, dir };
+        key(&mut r.a, KeyCode::F(5));
+        r
+    }
+    /// Feed messages until the screen satisfies `ok`.
+    /// Returns the program's own output, not the source code that is also on screen.
+    fn until(&mut self, what: &str, ok: impl Fn(&App, &str) -> bool) -> String {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            screen(&mut self.a);
+            let s = self.a.runner.as_ref().unwrap().screen().contents();
+            if ok(&self.a, &s) {
+                return s;
+            }
+            assert!(Instant::now() < end, "never saw {what}:\n{s}\n{:?}", self.a.message);
+            match self.rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(Msg::Output(id, b)) => self.a.output(id, &b),
+                Ok(Msg::Exited(id, s)) => self.a.exited(id, s),
+                _ => {}
+            }
+        }
+    }
+    fn shows(&mut self, text: &str) -> String {
+        self.until(text, |_, s| s.contains(text))
+    }
+    fn ends(&mut self) -> String {
+        self.until("exit", |a, _| !a.runner.as_ref().unwrap().running())
+    }
+}
+
+#[test]
+fn runs_with_input_and_keeps_output_when_resized() {
+    let mut r = Run::new("n = input('name? ')\nfor i in range(30): print('row', i, n)\n");
+    r.shows("name?");
+    typed(&mut r.a, "Zoé\n");
+    assert!(r.ends().contains("row 29 Zoé"));
+    assert!(r.a.message.as_ref().unwrap().contains("exit code 0"));
+    assert_eq!(r.a.doc.buffer.lines()[0], "n = input('name? ')", "typing went to the program");
+    r.a.run(Cmd::UserScreen);
+    assert!(screen(&mut r.a).contains("row 12 Zoé"), "zooming shows more");
+    r.a.run(Cmd::UserScreen);
+    assert!(screen(&mut r.a).contains("row 29 Zoé"));
+    r.a.focus = Pane::Output;
+    key(&mut r.a, KeyCode::Home);
+    let s = screen(&mut r.a);
+    assert!(s.contains("name? Zoé"), "{s}");
+    key(&mut r.a, KeyCode::Esc);
+    assert_eq!(r.a.focus, Pane::Editor);
+}
+
+#[test]
+fn saves_before_running() {
+    let mut r = Run::new("print('one')\n");
+    r.ends();
+    key(&mut r.a, KeyCode::Esc);
+    typed(&mut r.a, "print('zero')\n");
+    key(&mut r.a, KeyCode::F(5));
+    r.shows("zero");
+    assert!(!r.a.doc.buffer.modified());
+    r.ends();
+}
+
+#[test]
+fn crash_marks_the_line() {
+    let mut r = Run::new("import helper\n\ndef f(d):\n    return d['missing']\n\nf({})\n");
+    r.ends(); // helper.py does not exist
+    assert_eq!(r.a.error_line(), Some(0));
+    std::fs::write(r.dir.path().join("helper.py"), "x = 1\n").unwrap();
+    key(&mut r.a, KeyCode::F(5));
+    r.ends();
+    assert_eq!((r.a.error_line(), r.a.doc.buffer.cursor.line), (Some(3), 3));
+    assert!(r.a.message.as_ref().unwrap().starts_with("Line 4: KeyError: 'missing'"));
+    key(&mut r.a, KeyCode::Esc);
+    typed(&mut r.a, " ");
+    assert_eq!(r.a.error_line(), None, "mark goes away with the first edit");
+}
+
+#[test]
+fn error_in_another_file_opens_it() {
+    let mut r = Run::new("import sys\nsys.exit(3)\n");
+    r.ends();
+    assert!(r.a.message.as_ref().unwrap().contains("exit code 3"));
+    std::fs::write(r.dir.path().join("prog.py"), "import bad\n").unwrap(); // changed outside
+    std::fs::write(r.dir.path().join("bad.py"), "x = 1\ny = = 2\n").unwrap();
+    key(&mut r.a, KeyCode::F(5));
+    r.ends();
+    assert!(r.a.message.as_ref().unwrap().starts_with("bad.py line 2: SyntaxError"), "{:?}", r.a.message);
+    ctrl(&mut r.a, 'e');
+    assert_eq!((r.a.doc.name().as_str(), r.a.doc.buffer.cursor.line), ("bad.py", 1));
+}
+
+#[test]
+fn interrupt_and_stop() {
+    let mut r = Run::new("import time\ntry:\n    print('up', flush=True)\n    time.sleep(60)\nexcept KeyboardInterrupt:\n    print('interrupted')\n");
+    r.shows("up");
+    ctrl(&mut r.a, 'c');
+    assert!(r.ends().contains("interrupted"));
+
+    // Ignores polite requests, and has a child in its process group.
+    let mut r = Run::new("import signal, subprocess, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\np = subprocess.Popen(['sleep', '61'])\nprint('child', p.pid, flush=True)\ntime.sleep(60)\n");
+    let s = r.shows("child ");
+    let pid: i32 = s.split("child ").nth(1).unwrap().split_whitespace().next().unwrap().parse().unwrap();
+    ctrl(&mut r.a, 'q');
+    assert!(!r.a.quit && title(&r.a) == "Still running");
+    key(&mut r.a, KeyCode::Esc);
+    r.a.run(Cmd::Stop);
+    r.ends();
+    assert!(r.a.message.as_ref().unwrap().contains("was stopped"));
+    std::thread::sleep(Duration::from_millis(100));
+    assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "child survived");
+}
+
+#[test]
+fn endless_printing_can_be_stopped() {
+    let mut r = Run::new("i = 0\nwhile True:\n    print('spam', i); i += 1\n");
+    r.shows("spam 2000");
+    r.a.run(Cmd::Stop);
+    r.ends();
+}
+
+#[test]
+fn clicking_a_traceback_line_goes_there() {
+    let mut r = Run::new("\n\nraise ValueError('x')\n");
+    r.ends();
+    let s = screen(&mut r.a);
+    r.a.doc.buffer.goto_line(1);
+    let y = s.lines().position(|l| l.contains("File \"")).unwrap() as u16;
+    mouse(&mut r.a, DOWN, 5, y);
+    assert_eq!((r.a.focus, r.a.doc.buffer.cursor.line), (Pane::Editor, 2));
 }
