@@ -116,3 +116,22 @@ pub fn picker<K>(buf: &mut Buffer, area: Rect, p: &Picker<K>, t: &Theme) -> Posi
     }
     Position::new(field.x + col as u16, field.y)
 }
+
+/// Suggestions under the word being typed.
+pub fn completion(buf: &mut Buffer, app: &App) {
+    let (Some(r), Some(p)) = (app.popup_rect(), &app.completion) else { return };
+    let t = &app.theme;
+    Clear.render(r, buf);
+    Block::bordered().border_style(t.dialog_frame).style(t.dialog).render(r, buf);
+    let width = r.width as usize - 2;
+    for ((i, item), y) in p.rows().enumerate().skip(p.first(r.height as usize - 2)).zip(r.y + 1..r.bottom() - 1) {
+        let style = if i == p.selected { t.picked } else { t.dialog };
+        buf.set_string(r.x + 1, y, " ".repeat(width), style);
+        buf.set_stringn(r.x + 2, y, &item.label, width - 1, style);
+        let used = item.label.chars().count() + 3;
+        if used + item.kind.chars().count() <= width {
+            let x = r.right() - 2 - item.kind.chars().count() as u16;
+            buf.set_string(x, y, &item.kind, style.add_modifier(Modifier::DIM));
+        }
+    }
+}

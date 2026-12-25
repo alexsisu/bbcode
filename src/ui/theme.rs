@@ -253,7 +253,7 @@ impl Theme {
             dialog: on(fg, raised), dialog_frame: on(accent, raised), hotkey: on(fg, raised).add_modifier(Modifier::UNDERLINED),
             picked: on(ink, accent), picked_key: on(ink, accent).add_modifier(Modifier::UNDERLINED),
             list: on(fg, raised), button: on(fg, bar), field: on(fg, bg), field_fresh: on(fg, select),
-            shadow: on(dim, c(if light(p.bg) { p.bar } else { 0x000000 })), truecolor,
+            shadow: on(dim, c(if light(p.bg) { p.bar } else { (p.bg >> 1) & 0x7F7F7F })), truecolor,
         }
     }
 

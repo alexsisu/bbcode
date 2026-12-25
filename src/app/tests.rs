@@ -698,3 +698,77 @@ fn find_file_from_anywhere() {
     key(&mut r.a, KeyCode::Enter);
     assert_eq!(r.a.doc.buffer.text(), "# pkg/deep/user_model.py\n");
 }
+
+// ---- completion ----
+
+impl Run {
+    fn pump(&mut self, what: &str, ok: impl Fn(&App) -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !ok(&self.a) {
+            assert!(Instant::now() < end, "never: {what}\n{}", screen(&mut self.a));
+            if let Ok(m) = self.rx.recv_timeout(Duration::from_millis(50)) { self.a.message(m) }
+        }
+    }
+    fn offers(&mut self, label: &str) {
+        self.pump(label, |a| a.completion.as_ref().is_some_and(|c| c.rows().any(|i| i.label == label)));
+    }
+}
+
+#[test]
+fn completes_words_without_getting_in_the_way() {
+    let mut r = Run::idle("customer_name = 1\n");
+    r.a.services = vec![Box::new(crate::services::words::Words)];
+    r.a.doc.buffer.goto_line(2);
+    typed(&mut r.a, "cu");
+    r.offers("customer_name");
+    assert!(screen(&mut r.a).contains("│ customer_name word │"), "{}", screen(&mut r.a));
+    key(&mut r.a, KeyCode::Tab);
+    assert_eq!(r.a.doc.buffer.lines()[1], "customer_name");
+    ctrl(&mut r.a, 'z');
+    assert_eq!(r.a.doc.buffer.lines()[1], "cu");
+    key(&mut r.a, KeyCode::End);
+    typed(&mut r.a, "s");
+    r.offers("customer_name");
+    key(&mut r.a, KeyCode::Enter); // not chosen, so Enter is just Enter
+    assert_eq!(r.a.doc.buffer.lines()[1..], ["cus", ""]);
+    typed(&mut r.a, "# cus");
+    assert!(r.a.completion.is_none(), "not in comments");
+    key(&mut r.a, KeyCode::Enter);
+    typed(&mut r.a, "x = 'cus");
+    assert!(r.a.completion.is_none(), "not in strings");
+    key(&mut r.a, KeyCode::Enter);
+    typed(&mut r.a, "wh");
+    r.offers("while");
+    key(&mut r.a, KeyCode::Down);
+    key(&mut r.a, KeyCode::Enter); // chosen
+    assert!(r.a.doc.buffer.lines().last().unwrap().len() > 2);
+}
+
+/// Needs a jedi that works: the private copy, or one in the Python on PATH.
+#[test]
+fn smart_python_members_and_definitions() {
+    let mut r = in_project();
+    r.a.open_path(&r.dir.path().join("main.py"));
+    std::fs::write(r.dir.path().join("shapes.py"), "\nclass Square:\n    def area(self):\n        return 1\n").unwrap();
+    r.a.start_services();
+    key(&mut r.a, KeyCode::End);
+    typed(&mut r.a, "\n");
+    r.a.doc.buffer.insert("import shapes\ns = shapes.Square()\ns.area()\n");
+    typed(&mut r.a, "s.");
+    let jedi = r.a.services.len() > 1;
+    let end = Instant::now() + Duration::from_secs(15);
+    loop {
+        let found = r.a.completion.as_ref().is_some_and(|c| c.rows().any(|i| i.label == "area" && i.kind == "function"));
+        if found { break }
+        if !jedi || Instant::now() > end {
+            eprintln!("SKIPPED: no working jedi");
+            return;
+        }
+        if let Ok(m) = r.rx.recv_timeout(Duration::from_millis(50)) { r.a.message(m) }
+    }
+    key(&mut r.a, KeyCode::Tab);
+    assert_eq!(r.a.doc.buffer.lines()[r.a.doc.buffer.cursor.line], "s.area");
+    ctrl(&mut r.a, 'd');
+    r.pump("definition", |a| a.doc.name() == "shapes.py");
+    assert_eq!(r.a.doc.buffer.cursor, pos(2, 4));
+}

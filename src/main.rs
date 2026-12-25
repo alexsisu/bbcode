@@ -3,9 +3,11 @@ mod clipboard;
 mod command;
 mod editor;
 mod form;
+mod packages;
 mod picker;
 mod project;
 mod run;
+mod services;
 mod settings;
 mod ui;
 
@@ -51,8 +53,10 @@ pub enum Msg {
     /// From the debugger of the run with this number.
     Dap(u64, serde_json::Value),
     DapClosed(u64),
-    /// The debugger was downloaded to this folder, or why not.
-    Debugpy(Result<std::path::PathBuf, String>),
+    /// A package was downloaded to this folder, or why not.
+    Installed(&'static str, Result<PathBuf, String>),
+    /// From the service with this rank, about the request with this number.
+    Answer { id: u64, rank: usize, answer: services::Answer },
     /// Files found by the search with this number, and whether that was all.
     Files(u64, Vec<String>, bool),
 }
@@ -140,6 +144,7 @@ fn main() -> Result<()> {
     let (tx, rx) = sync_channel(64);
     let mut app = App::new(Rect::default(), root, file.as_deref(), Clipboard::system(), Settings::load(), truecolor, tx.clone())?;
 
+    app.start_services();
     if file.is_none() {
         app.run(Cmd::Navigator);
     }

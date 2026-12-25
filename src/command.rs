@@ -9,7 +9,7 @@ pub enum Cmd {
     Run, Stop, UserScreen, GotoError,
     RunToCursor, StepInto, StepOver, StepOut, Pause, ToggleBreakpoint, ClearBreakpoints, AddWatch,
     Menu, NextPane, Zoom, ToggleWatches,
-    PickTheme, OpenFiles, FindFile, Navigator,
+    PickTheme, OpenFiles, FindFile, Navigator, Complete, Definition, SmartPython,
     Keys, About,
 }
 
@@ -17,7 +17,7 @@ impl Cmd {
     /// Changes or copies text, so its key only counts while the editor has the focus.
     pub fn edits(self) -> bool {
         use Cmd::*;
-        matches!(self, Undo | Redo | Cut | Copy | Paste | SelectAll)
+        matches!(self, Undo | Redo | Cut | Copy | Paste | SelectAll | Complete)
     }
 
     pub fn from_key(k: KeyEvent) -> Option<Cmd> {
@@ -26,7 +26,7 @@ impl Cmd {
         Some(match (mods, k.code) {
             (KeyModifiers::NONE, KeyCode::F(n)) => match n {
                 1 => Keys, 2 => Save, 3 => Open, 4 => RunToCursor, 5 => Run, 6 => NextPane,
-                7 => StepInto, 8 => StepOver, 9 => ToggleBreakpoint, 10 => Menu,
+                12 => Definition, 7 => StepInto, 8 => StepOver, 9 => ToggleBreakpoint, 10 => Menu,
                 _ => return None,
             },
             (KeyModifiers::CONTROL, KeyCode::F(2)) => Stop,
@@ -37,6 +37,7 @@ impl Cmd {
             (KeyModifiers::ALT, KeyCode::Char('x')) => Exit,
             (KeyModifiers::CONTROL, KeyCode::Char(c)) => match c {
                 'q' => Exit, 's' => Save, 'n' => New, 'o' => Open,
+                ' ' => Complete, 'd' => Definition,
                 'z' => Undo, 'y' => Redo, 'x' => Cut, 'c' => Copy, 'v' => Paste, 'a' => SelectAll,
                 'f' => Find, 'l' => FindNext, 'k' => Replace, 'r' | 'p' => FindFile, 't' => Navigator, 'g' => GotoLine, 'e' => GotoError, 'b' => OpenFiles, 'w' => AddWatch,
                 _ => return None,
@@ -88,12 +89,14 @@ pub const MENUS: &[Menu] = &[
         item("&Paste", "Ctrl+V", Cmd::Paste),
         SEP,
         item("Select &all", "Ctrl+A", Cmd::SelectAll),
+        item("Co&mplete word", "Ctrl+Space", Cmd::Complete),
     ]},
     Menu { title: "Search", items: &[
         item("&Find...", "Ctrl+F", Cmd::Find),
         item("Find &next", "Ctrl+L", Cmd::FindNext),
         item("&Replace...", "Ctrl+K", Cmd::Replace),
         item("&Go to line...", "Ctrl+G", Cmd::GotoLine),
+        item("Go to &definition", "Ctrl+D", Cmd::Definition),
     ]},
     Menu { title: "Run", items: &[
         item("&Run / continue", "F5", Cmd::Run),
@@ -120,6 +123,7 @@ pub const MENUS: &[Menu] = &[
         item("&Watches pane", "", Cmd::ToggleWatches),
         SEP,
         item("&Theme...", "", Cmd::PickTheme),
+        item("&Smart Python...", "", Cmd::SmartPython),
     ]},
     Menu { title: "Help", items: &[
         item("&Keys", "F1", Cmd::Keys),

@@ -322,6 +322,11 @@ impl Buffer {
         }
     }
 
+    /// Swap a range for new text as one undo step, leaving the cursor after it.
+    pub fn replace(&mut self, a: Pos, b: Pos, text: &str) {
+        self.commit(vec![(a, b, text.into())], false);
+    }
+
     pub fn newline(&mut self) {
         let (a, b) = self.target();
         let head = &self.lines[a.line][..a.col];

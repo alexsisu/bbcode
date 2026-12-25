@@ -28,6 +28,7 @@ impl App {
             }
             Event::Key(k) if k.kind != KeyEventKind::Release => self.key(k),
             Event::Paste(text) => {
+                self.completion = None;
                 if let Some(p) = &mut self.picker {
                     p.paste(&text);
                 } else if let Some(f) = &mut self.form {
@@ -97,12 +98,21 @@ impl App {
                 return;
             }
         }
+        if self.focus == Pane::Editor && self.completion_key(k) {
+            return;
+        }
         if let Some(cmd) = cmd.filter(|c| self.focus == Pane::Editor || !c.edits()) {
             return self.run(cmd);
         }
         self.message = None;
         if self.focus == Pane::Editor {
             self.edit_key(k);
+            let plain = !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+            match k.code {
+                KeyCode::Char(c) if plain && (c.is_alphanumeric() || c == '_' || c == '.') => self.complete(false),
+                KeyCode::Backspace if plain && self.completing() => self.complete(false),
+                _ => self.completion = None,
+            }
         } else if k.code == KeyCode::Esc {
             self.focus = Pane::Editor;
         } else if self.focus == Pane::Watches {
@@ -282,7 +292,7 @@ impl App {
                 MouseEventKind::ScrollUp => f.scroll(-1),
                 MouseEventKind::ScrollDown => f.scroll(1),
                 _ if click => {
-                    let o = if f.kind == FormKind::Info { Outcome::Cancel } else { f.click(at, desk) };
+                    let o = if matches!(f.kind, FormKind::Info) { Outcome::Cancel } else { f.click(at, desk) };
                     self.outcome(o);
                 }
                 _ => {}
@@ -315,6 +325,16 @@ impl App {
                 _ => {}
             }
             return;
+        }
+        if let Some(r) = self.popup_rect().filter(|r| click && r.contains(at)) {
+            let first = self.completion.as_ref().map_or(0, |p| p.first(r.height as usize - 2));
+            if at.y > r.y && at.y + 1 < r.bottom() {
+                self.accept(Some(first + (at.y - r.y - 1) as usize));
+            }
+            return;
+        }
+        if click {
+            self.completion = None;
         }
         let l = self.layout();
         let hit = [(Pane::Navigator, l.navigator), (Pane::Editor, l.editor), (Pane::Output, l.output), (Pane::Watches, l.watches)]

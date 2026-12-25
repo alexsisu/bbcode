@@ -1,4 +1,5 @@
 //! The IDE's state and commands. `ui` draws it; the submodules hold its behaviour by topic.
+mod assist;
 mod debug;
 mod dialogs;
 mod files;
@@ -14,15 +15,17 @@ use crate::{
     editor::{
         buffer::{byte_at, col_of, pos, Move, Pos},
         document::Document,
-        highlight::Highlighter,
+        highlight::{Highlighter, Kind},
     },
+    packages::{Package, DEBUGPY, JEDI},
     picker::{Picked, Picker},
     project::{Search, Tree},
     form::{resolve, Files, Input, Outcome},
     run::{
-        debugger::{self, Begin, Breakpoints, Debugger, Effect, Resume},
+        debugger::{Begin, Breakpoints, Debugger, Effect, Resume},
         runner::{find_python, pythons_on_path, ErrorAt, Runner},
     },
+    services::{process::Process, words::Words, Answer, Item, Reply, Request, Service, Snapshot},
     settings::Settings,
     ui::theme::{Theme, ThemeName},
     Msg,
@@ -37,10 +40,11 @@ use ratatui::{
 };
 use std::{
     path::{Path, PathBuf},
-    sync::mpsc::SyncSender,
+    sync::{mpsc::SyncSender, Arc},
     time::{Duration, Instant},
 };
 
+use assist::Completion;
 pub use dialogs::{Form, FormKind, Pick, Then};
 pub use layout::MIN_SIZE;
 
@@ -75,8 +79,13 @@ pub struct App {
     pub debugger: Option<Debugger>,
     /// Folder holding the debugpy package.
     pub debugpy: Option<PathBuf>,
-    installing: bool,
+    /// The package being downloaded.
+    installing: Option<&'static Package>,
     after_install: Option<Begin>,
+    services: Vec<Box<dyn Service>>,
+    requests: u64,
+    definition_id: u64,
+    pub completion: Option<Completion>,
     /// When to decide that a resumed program is not about to stop again.
     settle: Option<Instant>,
     /// Breakpoints of files that have been closed.
@@ -111,7 +120,8 @@ impl App {
             size, theme: Theme::new(settings.theme, truecolor), settings, focus: Pane::Editor, zoomed: false, show_watches: true, menu: None, form: None,
             message: None, doc, others: vec![], discarded: vec![], picker: None,
             tree: Tree::new(root), show_navigator: false, search_files: None, searches: 0, highlight: Highlighter::new()?, clipboard,
-            debugger: None, debugpy: debugger::debugpy_installed(), installing: false, after_install: None,
+            debugger: None, debugpy: DEBUGPY.installed(), installing: None, services: vec![], requests: 0, definition_id: 0,
+            completion: None, after_install: None,
             settle: None, closed_breakpoints: Breakpoints::new(), watches: vec![], side_row: 0, side_scroll: 0,
             runner: None, error: None, error_mark: None, runs: 0, tx,
             search: Default::default(), follow: true, last_click: None, selecting: false, quit: false,
@@ -163,6 +173,7 @@ impl App {
     pub fn run(&mut self, cmd: Cmd) {
         self.menu = None;
         self.message = None;
+        self.completion = None;
         if cmd.edits() || matches!(cmd, Cmd::Find | Cmd::FindNext | Cmd::Replace | Cmd::GotoLine) {
             self.focus = Pane::Editor;
             self.follow = true;
@@ -173,6 +184,20 @@ impl App {
             Cmd::New => self.proceed(Then::New),
             Cmd::Close => self.guard(Then::Close),
             Cmd::OpenFiles => self.pick_open_file(),
+            Cmd::Complete => self.complete(true),
+            Cmd::Definition => self.definition(),
+            Cmd::SmartPython if JEDI.installed().is_some() => {
+                self.message = Some("Smart Python completion is installed".into());
+            }
+            Cmd::SmartPython => {
+                let mut f = Form::new(FormKind::Get(&JEDI), "Smart Python", &["Download", "Cancel"]);
+                f.body = vec![
+                    "Completes members of modules and objects, and finds".into(),
+                    "definitions, using jedi. Download it once from PyPI?".into(),
+                    "Your projects are not touched.".into(),
+                ];
+                self.form = Some(f);
+            }
             Cmd::FindFile => self.pick_file(),
             Cmd::Navigator => {
                 if self.show_navigator && self.focus == Pane::Navigator {
@@ -316,10 +341,15 @@ impl App {
                     }
                 }
             }
-            Msg::Debugpy(r) => {
-                self.installing = false;
+            Msg::Installed(what, r) => {
+                self.installing = None;
                 let begin = self.after_install.take();
                 match r {
+                    Err(e) => self.message = Some(format!("Download failed: {e}")),
+                    Ok(_) if JEDI.is(what) => {
+                        self.start_services();
+                        self.message = Some("Smart Python completion is ready".into());
+                    }
                     Ok(dir) => {
                         self.debugpy = Some(dir);
                         self.message = Some("The debugger is ready".into());
@@ -327,9 +357,9 @@ impl App {
                             self.begin(Then::Debug(b));
                         }
                     }
-                    Err(e) => self.message = Some(format!("Download failed: {e}")),
                 }
             }
+            Msg::Answer { id, rank, answer } => self.answer(id, rank, answer),
             Msg::Files(id, files, done) => {
                 if let Some(p) = self.picker.as_mut().filter(|p| p.kind == Pick::File(id)) {
                     p.loading = !done;
@@ -357,7 +387,8 @@ const KEYS: &[&str] = &[
     "^Z ^Y  Undo, redo   ^X ^C ^V  Clipboard",
     "^F ^L  Find, next   ^K  Replace",
     "^R  Find file       ^B  Open files",
-    "^T  Navigator",
+    "^T  Navigator       ^D  Go to definition",
+    "Tab accepts a suggestion, ^Space asks for some",
     "^G  Go to line      Shift+arrows  Select",
     "^F2 Stop program    ^E  Go to error",
     "",

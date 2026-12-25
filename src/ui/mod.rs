@@ -13,7 +13,7 @@ use crate::{
         highlight::Kind,
     },
 };
-use dialog::{dialog, drop_down, picker};
+use dialog::{completion, dialog, drop_down, picker};
 use editor::editor;
 use panes::{navigator, output, side_pane};
 use ratatui::{
@@ -47,6 +47,9 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
     if let Some(r) = l.output {
         cursor = cursor.or(output(buf, r, app));
+    }
+    if app.focus == Pane::Editor && app.menu.is_none() {
+        completion(buf, app);
     }
     menu_bar(buf, app);
     status_bar(buf, app);

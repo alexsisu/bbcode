@@ -1,0 +1,244 @@
+//! Completion popup and go-to-definition, on top of the services.
+use super::*;
+
+/// Suggestions for the word that starts at `start`.
+pub struct Completion {
+    id: u64,
+    start: Pos,
+    prefix: String,
+    /// Best service first.
+    items: Vec<(usize, Item)>,
+    pub shown: Vec<usize>,
+    pub selected: usize,
+    /// The user has moved in the list, so Enter means "this one".
+    moved: bool,
+}
+
+const POPUP_ROWS: u16 = 8;
+
+impl Completion {
+    pub fn rows(&self) -> impl Iterator<Item = &Item> { self.shown.iter().map(|&i| &self.items[i].1) }
+
+    fn filter(&mut self) {
+        let p = self.prefix.to_lowercase();
+        let mut shown: Vec<usize> = vec![];
+        for (i, (_, item)) in self.items.iter().enumerate() {
+            let fits = item.label.to_lowercase().starts_with(&p) && item.label != self.prefix;
+            if fits && !shown.iter().any(|&s| self.items[s].1.label == item.label) {
+                shown.push(i);
+            }
+        }
+        // Same capitals as typed come first; private names only lead if asked for.
+        shown.sort_by_key(|&i| {
+            let l = &self.items[i].1.label;
+            (!l.starts_with(&self.prefix), l.starts_with('_') && !p.starts_with('_'))
+        });
+        self.shown = shown;
+        self.selected = 0;
+        self.moved = false;
+    }
+
+    /// First visible row.
+    pub fn first(&self, height: usize) -> usize { (self.selected + 1).saturating_sub(height) }
+}
+
+impl App {
+    /// Smart service first, then the user's own, then plain words.
+    pub fn start_services(&mut self) {
+        self.services.clear();
+        if let Ok(py) = find_python(&self.tree.root) {
+            self.services.push(Box::new(Process::jedi(py.exe, JEDI.installed())));
+        }
+        for line in &self.settings.services {
+            self.services.push(Box::new(Process::shell(line)));
+        }
+        self.services.push(Box::new(Words));
+    }
+
+    fn ask(&mut self, what: Request) -> u64 {
+        self.requests += 1;
+        let at = Arc::new(Snapshot {
+            path: self.doc.path.clone(),
+            root: self.tree.root.clone(),
+            text: self.doc.buffer.text(),
+            cursor: self.doc.buffer.cursor,
+        });
+        for (rank, s) in self.services.iter().enumerate() {
+            s.request(what, at.clone(), Reply { id: self.requests, rank, tx: self.tx.clone() });
+        }
+        self.requests
+    }
+
+    /// Offer completions. When not `asked` for, only where it is likely to help.
+    pub(super) fn complete(&mut self, asked: bool) {
+        let c = self.doc.buffer.cursor;
+        let head = &self.doc.buffer.lines()[c.line][..c.col];
+        let start = head.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_').len();
+        let prefix = head[start..].to_string();
+        let before = head[..start].strip_suffix('.');
+        let number = before.is_some_and(|b| {
+            let w = b.rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
+            !w.is_empty() && w.chars().all(|c| c.is_ascii_digit())
+        });
+        let start = pos(c.line, start);
+        if let Some(p) = self.completion.as_mut().filter(|p| p.start == start && prefix.starts_with(&p.prefix)) {
+            p.prefix = prefix;
+            return p.filter();
+        }
+        let likely = (before.is_some() || prefix.chars().count() >= 2)
+            && !number
+            && !prefix.starts_with(|c: char| c.is_ascii_digit());
+        if !asked {
+            self.completion = None;
+            if !likely {
+                return;
+            }
+            self.prepare(); // colours of what was just typed
+            let line = &self.doc.buffer.lines()[c.line][..c.col];
+            let prose = matches!(self.doc.colors.kind(c.line, c.col.saturating_sub(1)), Kind::Comment | Kind::String);
+            if prose || in_quotes(line) {
+                return;
+            }
+        }
+        let id = self.ask(Request::Complete);
+        self.completion =
+            Some(Completion { id, start, prefix, items: vec![], shown: vec![], selected: 0, moved: false });
+    }
+
+    pub(super) fn definition(&mut self) {
+        self.message = Some("Looking for the definition...".into());
+        self.definition_id = self.ask(Request::Definition);
+    }
+
+    pub(super) fn answer(&mut self, id: u64, rank: usize, answer: Answer) {
+        match answer {
+            Answer::Items(new) => {
+                if let Some(p) = self.completion.as_mut().filter(|p| p.id == id) {
+                    let keep = p.shown.get(p.selected).filter(|_| p.moved).map(|&i| p.items[i].1.label.clone());
+                    p.items.extend(new.into_iter().map(|i| (rank, i)));
+                    p.items.sort_by_key(|(r, _)| *r); // stable: keeps each service's order
+                    p.filter();
+                    if let Some(i) = keep.and_then(|k| p.rows().position(|r| r.label == k)) {
+                        (p.selected, p.moved) = (i, true);
+                    }
+                }
+            }
+            Answer::Place(Some((path, line))) if id == self.definition_id => {
+                self.definition_id = 0; // the first answer wins
+                self.message = None;
+                let path = self.doc.path.clone().filter(|p| same_file(p, &path)).unwrap_or(path);
+                if self.open_path(&path) {
+                    self.doc.buffer.goto_line(line);
+                    self.doc.buffer.go(Move::Home, false); // to the code
+                    self.follow = true;
+                }
+            }
+            Answer::Place(None) if id == self.definition_id => self.message = Some("No definition found".into()),
+            Answer::Unavailable(_) if id == self.definition_id => {
+                self.message = Some("Go to definition needs Options > Smart Python".into());
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether there is a popup on screen.
+    pub(super) fn completing(&self) -> bool {
+        self.completion.as_ref().is_some_and(|p| !p.shown.is_empty())
+    }
+
+    /// Keys the popup takes for itself; all others go on to the editor.
+    pub(super) fn completion_key(&mut self, k: KeyEvent) -> bool {
+        let Some(p) = self.completion.as_mut().filter(|p| !p.shown.is_empty()) else { return false };
+        let last = p.shown.len() - 1;
+        let step = match k.code {
+            KeyCode::Up => -1,
+            KeyCode::Down => 1,
+            KeyCode::PageUp => -(POPUP_ROWS as isize),
+            KeyCode::PageDown => POPUP_ROWS as isize,
+            KeyCode::Tab => {
+                self.accept(None);
+                return true;
+            }
+            // Enter still ends the line, unless a suggestion was chosen.
+            KeyCode::Enter if p.moved => {
+                self.accept(None);
+                return true;
+            }
+            KeyCode::Esc => {
+                self.completion = None;
+                return true;
+            }
+            _ => return false,
+        };
+        if !k.modifiers.is_empty() {
+            return false;
+        }
+        p.selected = p.selected.saturating_add_signed(step).min(last);
+        p.moved = true;
+        true
+    }
+
+    pub(super) fn accept(&mut self, row: Option<usize>) {
+        let Some(p) = self.completion.take() else { return };
+        let Some(&i) = p.shown.get(row.unwrap_or(p.selected)) else { return };
+        let end = self.doc.buffer.cursor;
+        self.doc.buffer.replace(p.start, end, &p.items[i].1.label);
+        self.follow = true;
+    }
+
+    /// Where the popup goes: under the word, or above it near the bottom.
+    pub fn popup_rect(&self) -> Option<Rect> {
+        let p = self.completion.as_ref().filter(|p| !p.shown.is_empty())?;
+        let text = self.text_rect()?;
+        let (top, left) = self.doc.scroll;
+        let y = text.y + u16::try_from(p.start.line.checked_sub(top)?).ok()?;
+        let col = col_of(&self.doc.buffer.lines()[p.start.line], p.start.col);
+        let w = p.rows().take(60).map(|i| i.label.chars().count() + i.kind.len()).max().unwrap_or(0).min(46) as u16 + 5;
+        let h = (p.shown.len() as u16).min(POPUP_ROWS) + 2;
+        let x = (text.x + col.saturating_sub(left) as u16).saturating_sub(2).min(self.size.width.saturating_sub(w));
+        let below = self.size.height.saturating_sub(y + 2);
+        let r = if below >= h { Rect::new(x, y + 1, w, h) } else { Rect::new(x, y.saturating_sub(h).max(1), w, h.min(y - 1)) };
+        Some(r.intersection(self.size)).filter(|r| r.height > 2)
+    }
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || a.canonicalize().ok().zip(b.canonicalize().ok()).is_some_and(|(a, b)| a == b)
+}
+
+/// Whether a line ends inside a string or comment. The syntax tree cannot tell while the
+/// closing quote is still missing. Code inside an f-string's braces does not count.
+fn in_quotes(line: &str) -> bool {
+    let mut quote = None;
+    let mut format = false;
+    let mut depth = 0;
+    let mut before = ' ';
+    let mut it = line.chars();
+    while let Some(c) = it.next() {
+        match quote {
+            None if c == '#' => return true,
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                format = matches!(before, 'f' | 'F');
+                depth = 0;
+            }
+            Some(_) if c == '\\' => {
+                it.next();
+            }
+            Some(q) if c == q && depth == 0 => quote = None,
+            Some(_) if format && c == '{' => depth += 1,
+            Some(_) if format && c == '}' && depth > 0 => depth -= 1,
+            _ => {}
+        }
+        before = c;
+    }
+    quote.is_some() && depth == 0
+}
+
+#[test]
+fn quotes_are_recognised() {
+    for (line, inside) in [("x = 'ab", true), ("x = 'ab' + c", false), ("x = 'it\\'s", true), ("# x", true),
+        ("f'{na", false), ("f'{na}: b", true), ("'''doc", true), ("d['a'].b", false)] {
+        assert_eq!(in_quotes(line), inside, "{line}");
+    }
+}

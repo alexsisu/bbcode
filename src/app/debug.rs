@@ -16,7 +16,7 @@ impl App {
 
     pub(super) fn launch_debug(&mut self, begin: Begin) {
         let Some(path) = self.doc.path.clone() else { return };
-        if self.installing {
+        if self.debugpy.is_none() && self.installing.is_some() {
             self.message = Some("Still downloading the debugger...".into());
             return;
         }

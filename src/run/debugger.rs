@@ -2,19 +2,16 @@
 //! answers come back through the UI's message queue to `handle`.
 use super::runner::same_name;
 use crate::{editor::buffer::pos, Msg};
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    env, fs,
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::mpsc::SyncSender,
     thread,
 };
-
-const VERSION: &str = "1.8.21";
 
 /// Breakpoint lines (from 0) by file.
 pub type Breakpoints = BTreeMap<PathBuf, BTreeSet<usize>>;
@@ -96,65 +93,6 @@ pub struct Debugger {
     pub vars: Vec<Var>,
     /// Paths of variables the user opened, so they stay open from step to step.
     open: BTreeSet<String>,
-}
-
-// ---- the private copy of debugpy ----
-
-pub fn debugpy_home() -> Option<PathBuf> {
-    let data = env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
-    let data = data.or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".local/share")))?;
-    Some(data.join("bibi").join(format!("debugpy-{VERSION}")))
-}
-
-/// Folder that contains the `debugpy` package, if it has been installed.
-pub fn debugpy_installed() -> Option<PathBuf> {
-    debugpy_home().filter(|d| d.join("debugpy/adapter").is_dir())
-}
-
-/// Download debugpy with the first Python that has pip; reports `Msg::Debugpy`.
-pub fn install_debugpy(pythons: Vec<PathBuf>, tx: SyncSender<Msg>) {
-    thread::spawn(move || {
-        let r = install(&pythons).map_err(|e| format!("{e:#}"));
-        let _ = tx.send(Msg::Debugpy(r));
-    });
-}
-
-fn install(pythons: &[PathBuf]) -> Result<PathBuf> {
-    let home = debugpy_home().context("HOME is not set")?;
-    let parent = home.parent().context("bad data folder")?;
-    fs::create_dir_all(parent)?;
-    let tmp = parent.join(format!("download-{}", std::process::id()));
-    let mut why = String::from("no Python with pip was found");
-    for py in pythons {
-        let out = Command::new(py)
-            .args(["-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--no-deps", "--target"])
-            .arg(&tmp)
-            .arg(format!("debugpy=={VERSION}"))
-            .stdin(Stdio::null())
-            .output();
-        match out {
-            Ok(o) if o.status.success() && tmp.join("debugpy/adapter").is_dir() => {
-                // Renamed only when complete, so a broken download is never used.
-                let moved = fs::rename(&tmp, &home);
-                if moved.is_err() {
-                    let _ = fs::remove_dir_all(&tmp);
-                }
-                if home.join("debugpy/adapter").is_dir() {
-                    return Ok(home);
-                }
-                moved?;
-            }
-            Ok(o) => {
-                let err = String::from_utf8_lossy(&o.stderr);
-                if let Some(l) = err.lines().rev().find(|l| !l.trim().is_empty() && !l.starts_with("WARNING")) {
-                    why = l.trim().to_string();
-                }
-            }
-            Err(e) => why = e.to_string(),
-        }
-        let _ = fs::remove_dir_all(&tmp);
-    }
-    bail!("{why}")
 }
 
 // ---- the session ----

@@ -15,7 +15,7 @@ pub enum Pick {
     File(u64),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub enum FormKind {
     Info,
     Open,
@@ -27,6 +27,8 @@ pub enum FormKind {
     Watch,
     /// Offer to download the debugger, then begin.
     GetDebugpy(Begin),
+    /// Offer to download a package.
+    Get(&'static Package),
     Find,
     Replace,
     Goto,
@@ -126,15 +128,10 @@ impl App {
                 }
             }
             FormKind::GetDebugpy(begin) => {
-                self.installing = true;
-                self.message = Some("Downloading the debugger...".into());
                 self.after_install = Some(begin);
-                let mut pythons = pythons_on_path();
-                if let Some(p) = self.folder_python() {
-                    pythons.insert(0, p);
-                }
-                debugger::install_debugpy(pythons, self.tx.clone());
+                self.download(&DEBUGPY);
             }
+            FormKind::Get(p) => self.download(p),
             FormKind::Goto => match f.text(0).trim().parse() {
                 Ok(n) => {
                     self.doc.buffer.goto_line(n);
@@ -153,7 +150,7 @@ impl App {
                     self.form = Some(f);
                     return;
                 }
-                if f.kind == FormKind::Find {
+                if matches!(f.kind, FormKind::Find) {
                     if !self.find_next() {
                         self.form = Some(f);
                     }
@@ -188,6 +185,20 @@ impl App {
                 }
             }
         }
+    }
+
+    fn download(&mut self, p: &'static Package) {
+        if self.installing.is_some() {
+            self.message = Some("Another download is still going".into());
+            return;
+        }
+        self.installing = Some(p);
+        self.message = Some("Downloading...".into());
+        let mut pythons = pythons_on_path();
+        if let Some(p) = self.folder_python() {
+            pythons.insert(0, p);
+        }
+        p.install(pythons, self.tx.clone());
     }
 
     // ---- pickers ----

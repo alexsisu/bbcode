@@ -7,6 +7,8 @@ pub struct Settings {
     /// `None` keeps settings in memory only.
     file: Option<PathBuf>,
     pub theme: ThemeName,
+    /// Command lines from `service.NAME = "..."`.
+    pub services: Vec<String>,
 }
 
 fn value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
@@ -25,7 +27,11 @@ impl Settings {
     pub fn from_file(file: Option<PathBuf>) -> Self {
         let text = file.as_ref().and_then(|f| fs::read_to_string(f).ok()).unwrap_or_default();
         let theme = text.lines().find_map(|l| value(l, "theme")).and_then(ThemeName::from_id);
-        Settings { file, theme: theme.unwrap_or(ThemeName::Terminal) }
+        let services = text.lines()
+            .filter_map(|l| value(l, l.split('=').next()?.trim()).filter(|v| l.trim_start().starts_with("service.") && !v.is_empty()))
+            .map(String::from)
+            .collect();
+        Settings { file, services, theme: theme.unwrap_or(ThemeName::Terminal) }
     }
 
     /// Write the current values, leaving every other line of the file alone.
@@ -57,10 +63,11 @@ fn settings_keep_other_lines() {
     assert_eq!(s.theme, ThemeName::Terminal);
     s.theme = ThemeName::Commander;
     s.save().unwrap();
-    fs::write(&f, "# mine\ntheme = \"mc\" # nice\nfuture = 1\n").unwrap();
+    fs::write(&f, "# mine\ntheme = \"mc\" # nice\nfuture = 1\nservice.x = \"my tool\"\n").unwrap();
     s = Settings::from_file(Some(f.clone()));
     assert_eq!(s.theme, ThemeName::Commander);
+    assert_eq!(s.services, ["my tool"]);
     s.theme = ThemeName::Borland;
     s.save().unwrap();
-    assert_eq!(fs::read_to_string(&f).unwrap(), "# mine\ntheme = \"borland\"\nfuture = 1\n");
+    assert_eq!(fs::read_to_string(&f).unwrap(), "# mine\ntheme = \"borland\"\nfuture = 1\nservice.x = \"my tool\"\n");
 }
