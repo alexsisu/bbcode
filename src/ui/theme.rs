@@ -194,22 +194,25 @@ impl Theme {
         }
     }
 
-    /// Midnight Commander's default skin, in the terminal's own 16 colours like the original.
+    /// Midnight Commander's default skin, in the GNOME terminal's colours. They are fixed:
+    /// palettes like Solarized turn the bright ones into grays and make it unreadable.
     fn commander(truecolor: bool) -> Self {
-        use Color::*;
-        let frame = Frame { idle: on(Gray, Blue), active: on(White, Blue), mark: on(LightGreen, Blue) };
+        let c = |rgb| if truecolor { Color::from_u32(rgb) } else { nearest(rgb) };
+        let (black, red, blue, cyan, gray) = (c(0x171421), c(0xC01C28), c(0x12488B), c(0x2AA1B3), c(0xD0CFCC));
+        let (dark, green, yellow, aqua, white) = (c(0x5E5C64), c(0x33DA7A), c(0xF5C211), c(0x6FDDEB), c(0xFFFFFF));
+        let sand = c(0xD3B58D);
+        let frame = |bg| Frame { idle: on(gray, bg), active: on(white, bg), mark: on(green, bg) };
         Theme {
             name: ThemeName::Commander,
-            text: on(Gray, Blue), gutter: on(Cyan, Blue), keyword: on(LightYellow, Blue), function: on(White, Blue), comment: on(Yellow, Blue),
-            string: on(LightGreen, Blue), number: on(LightCyan, Blue), selection: on(Black, Cyan),
-            exec: on(Black, Cyan), alert: on(White, Red), editor: frame,
-            side: on(Gray, Blue), side_frame: frame,
-            output: on(Gray, Black),
-            output_frame: Frame { idle: on(Gray, Black), active: on(White, Black), mark: on(LightGreen, Black) },
-            bar: on(Black, Cyan), bar_key: on(LightYellow, Cyan), bar_open: on(White, Black), bar_open_key: on(LightYellow, Black),
-            dialog: on(Black, Gray), dialog_frame: on(Black, Gray), hotkey: on(Blue, Gray),
-            picked: on(Black, Cyan), picked_key: on(Blue, Cyan), list: on(Black, Gray), button: on(Black, Gray),
-            field: on(Black, Cyan), field_fresh: on(White, Cyan), shadow: on(DarkGray, Black), truecolor,
+            text: on(gray, blue), gutter: on(aqua, blue), keyword: on(yellow, blue), function: on(white, blue),
+            comment: on(sand, blue), string: on(green, blue), number: on(aqua, blue), selection: on(black, cyan),
+            exec: on(black, cyan), alert: on(white, red), editor: frame(blue),
+            side: on(gray, blue), side_frame: frame(blue), output: on(gray, black), output_frame: frame(black),
+            bar: on(black, cyan), bar_key: on(white, cyan).add_modifier(Modifier::BOLD),
+            bar_open: on(white, black), bar_open_key: on(yellow, black),
+            dialog: on(black, gray), dialog_frame: on(black, gray), hotkey: on(blue, gray),
+            picked: on(black, cyan), picked_key: on(white, cyan), list: on(black, gray), button: on(black, gray),
+            field: on(black, cyan), field_fresh: on(white, cyan), shadow: on(dark, black), truecolor,
         }
     }
 
@@ -265,6 +268,30 @@ impl Theme {
             vt100::Color::Idx(i) => Some(Color::Indexed(i)),
             vt100::Color::Rgb(r, g, b) if self.truecolor => Some(Color::Rgb(r, g, b)),
             vt100::Color::Rgb(r, g, b) => Some(nearest(u32::from_be_bytes([0, r, g, b]))),
+        }
+    }
+}
+
+/// Every theme with fixed colours has to be readable whatever the terminal's palette.
+#[test]
+fn text_stands_out() {
+    fn luminance(c: Option<Color>) -> f64 {
+        let Some(Color::Rgb(r, g, b)) = c else { panic!("not a fixed colour: {c:?}") };
+        let f = |v: u8| (v as f64 / 255.0).powf(2.2);
+        0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
+    }
+    for name in ThemeName::ALL.into_iter().filter(|n| *n != ThemeName::Terminal) {
+        let t = Theme::new(name, true);
+        for (role, s) in [
+            ("text", t.text), ("gutter", t.gutter), ("keyword", t.keyword), ("function", t.function),
+            ("comment", t.comment), ("string", t.string), ("number", t.number), ("selection", t.selection),
+            ("exec", t.exec), ("alert", t.alert), ("side", t.side), ("output", t.output), ("bar", t.bar),
+            ("bar_key", t.bar_key), ("dialog", t.dialog), ("hotkey", t.hotkey), ("picked", t.picked),
+            ("button", t.button), ("field", t.field), ("frame", t.editor.active),
+        ] {
+            let (a, b) = (luminance(s.fg), luminance(s.bg));
+            let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+            assert!(contrast > 2.3, "{name:?} {role}: {contrast:.1}");
         }
     }
 }
