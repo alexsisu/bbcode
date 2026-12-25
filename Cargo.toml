@@ -1,0 +1,11 @@
+[package]
+name = "bibi"
+version = "0.1.0"
+edition = "2021"
+description = "A Borland-style terminal IDE for Python"
+
+[dependencies]
+anyhow = "1"
+ratatui = "0.30"
+signal-hook = "0.4"
+unicode-width = "0.2"
