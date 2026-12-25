@@ -1,5 +1,4 @@
 //! Dialog boxes: optional text, input fields, a file list, a checkbox and buttons.
-use crate::debugger::Begin;
 use ratatui::{
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
     layout::{Position, Rect},
@@ -7,27 +6,6 @@ use ratatui::{
 use std::path::{Path, PathBuf};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
-
-/// What to carry on with once unsaved work has been dealt with.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Then { Exit, New, Open(PathBuf), OpenAt(PathBuf, usize), Run, Debug(Begin) }
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum FormKind {
-    Info,
-    Open,
-    SaveAs(Option<Then>),
-    /// Save over a file that exists (`Some`) or that changed on disk (`None`).
-    Overwrite(Option<PathBuf>, Option<Then>),
-    Unsaved(Then),
-    StopAndExit,
-    Watch,
-    /// Offer to download the debugger, then begin.
-    GetDebugpy(Begin),
-    Find,
-    Replace,
-    Goto,
-}
 
 #[derive(Debug, Default)]
 pub struct Input {
@@ -163,9 +141,12 @@ pub fn resolve(dir: &Path, typed: &str) -> PathBuf {
     }
 }
 
+/// `K` tells the owner which dialog this is; the form itself does not care.
 #[derive(Debug)]
-pub struct Form {
-    pub kind: FormKind,
+pub struct Form<K> {
+    pub kind: K,
+    /// Sit at the bottom, so the text above stays visible.
+    pub low: bool,
     pub title: &'static str,
     pub body: Vec<String>,
     pub fields: Vec<(&'static str, Input)>,
@@ -189,9 +170,9 @@ pub struct FormLayout {
     pub buttons: Vec<Rect>,
 }
 
-impl Form {
-    pub fn new(kind: FormKind, title: &'static str, buttons: &'static [&'static str]) -> Self {
-        Form { kind, title, body: vec![], fields: vec![], files: None, case: None, buttons, focus: 0 }
+impl<K> Form<K> {
+    pub fn new(kind: K, title: &'static str, buttons: &'static [&'static str]) -> Self {
+        Form { kind, low: false, title, body: vec![], fields: vec![], files: None, case: None, buttons, focus: 0 }
     }
 
     pub fn text(&self, i: usize) -> &str {
@@ -307,8 +288,7 @@ impl Form {
         let files_h = if self.files.is_some() { 10.min(area.height.saturating_sub(fixed)) } else { 0 };
         let h = (fixed + files_h).min(area.height);
         let x = area.x + (area.width - w) / 2;
-        // Search dialogs sit low so the match stays visible above them.
-        let y = if matches!(self.kind, FormKind::Find | FormKind::Replace) {
+        let y = if self.low {
             area.bottom() - h
         } else {
             area.y + (area.height - h) / 2

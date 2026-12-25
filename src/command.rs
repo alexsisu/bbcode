@@ -1,5 +1,5 @@
 //! Every action the IDE can take, the menus that list them and the keys that trigger them.
-use crate::theme::ThemeName;
+use crate::ui::theme::ThemeName;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

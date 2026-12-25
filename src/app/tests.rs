@@ -1,4 +1,4 @@
-use crate::{Msg, app::*, buffer::pos, clipboard::Clipboard, command::*, settings::Settings, theme::ThemeName, ui};
+use crate::{Msg, app::*, editor::buffer::pos, clipboard::Clipboard, command::*, settings::Settings, ui::{self, theme::ThemeName}};
 use ratatui::{
     backend::TestBackend,
     crossterm::event::*,

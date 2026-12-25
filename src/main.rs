@@ -1,17 +1,11 @@
 mod app;
-mod buffer;
 mod clipboard;
 mod command;
-mod debugger;
-mod document;
+mod editor;
 mod form;
-mod highlight;
-mod runner;
+mod run;
 mod settings;
-mod theme;
 mod ui;
-#[cfg(test)]
-mod tests;
 
 use anyhow::{bail, Result};
 use app::App;

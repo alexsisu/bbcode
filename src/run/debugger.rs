@@ -1,6 +1,7 @@
 //! Talks to debugpy over the Debug Adapter Protocol. Never blocks: requests are sent, and
 //! answers come back through the UI's message queue to `handle`.
-use crate::{buffer::pos, runner::same_name, Msg};
+use super::runner::same_name;
+use crate::{editor::buffer::pos, Msg};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::{
@@ -463,7 +464,7 @@ impl Debugger {
     }
 
     /// Where execution is, as (file, position), for the selected frame.
-    pub fn place(&self) -> Option<(&Path, crate::buffer::Pos)> {
+    pub fn place(&self) -> Option<(&Path, crate::editor::buffer::Pos)> {
         let f = self.frames.get(self.frame)?;
         Some((f.path.as_deref()?, pos(f.line, 0)))
     }

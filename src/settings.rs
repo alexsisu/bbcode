@@ -1,5 +1,5 @@
 //! User settings: `key = "value"` lines in ~/.config/bibi/config.toml.
-use crate::theme::ThemeName;
+use crate::ui::theme::ThemeName;
 use std::{env, fs, path::PathBuf};
 
 #[derive(Debug)]

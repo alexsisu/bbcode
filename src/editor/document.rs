@@ -1,5 +1,5 @@
 //! A buffer plus the file it belongs to. Bytes the user did not edit survive a load and save.
-use crate::buffer::Buffer;
+use crate::editor::buffer::Buffer;
 use anyhow::{bail, Context, Result};
 use std::{
     fs::{self, File, OpenOptions},

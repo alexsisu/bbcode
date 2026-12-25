@@ -1,5 +1,5 @@
 //! Python syntax colours from tree-sitter, computed only for the lines on screen.
-use crate::buffer::Buffer;
+use crate::editor::buffer::Buffer;
 use std::ops::Range;
 use tree_sitter::{InputEdit, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
 
@@ -171,7 +171,7 @@ mod tests {
                 3 => b.backspace(),
                 4 => { b.undo(); }
                 5 => b.goto_line(n / 7 % 8 + 1),
-                _ => { for _ in 0..n / 7 % 9 { b.go(crate::buffer::Move::Right, false) } }
+                _ => { for _ in 0..n / 7 % 9 { b.go(crate::editor::buffer::Move::Right, false) } }
             }
             let all = 0..b.lines().len();
             inc.update(&b, all.clone());

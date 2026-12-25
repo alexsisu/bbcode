@@ -1,0 +1,327 @@
+//! The IDE's state and commands. `ui` draws it; the submodules hold its behaviour by topic.
+mod debug;
+mod dialogs;
+mod files;
+mod input;
+mod layout;
+mod search;
+mod session;
+#[cfg(test)]
+mod tests;
+use crate::{
+    clipboard::Clipboard,
+    command::{hotkey, Cmd, HINTS, MENUS},
+    editor::{
+        buffer::{byte_at, col_of, pos, Move, Pos},
+        document::Document,
+        highlight::Highlighter,
+    },
+    form::{resolve, Files, Input, Outcome},
+    run::{
+        debugger::{self, Begin, Breakpoints, Debugger, Effect, Resume},
+        runner::{find_python, pythons_on_path, ErrorAt, Runner},
+    },
+    settings::Settings,
+    ui::theme::Theme,
+    Msg,
+};
+use anyhow::Result;
+use portable_pty::ExitStatus;
+use ratatui::{
+    crossterm::event::{
+        Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    },
+    layout::{Margin, Position, Rect},
+};
+use std::{
+    path::{Path, PathBuf},
+    sync::mpsc::SyncSender,
+    time::{Duration, Instant},
+};
+
+pub use dialogs::{Form, FormKind, Then};
+pub use layout::MIN_SIZE;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pane { Editor, Output, Watches }
+
+pub struct App {
+    pub size: Rect,
+    pub theme: Theme,
+    settings: Settings,
+    pub focus: Pane,
+    pub zoomed: bool,
+    pub show_watches: bool,
+    /// Open menu and highlighted item.
+    pub menu: Option<(usize, usize)>,
+    pub form: Option<Form>,
+    pub message: Option<String>,
+    pub doc: Document,
+    pub highlight: Highlighter,
+    pub runner: Option<Runner>,
+    pub debugger: Option<Debugger>,
+    /// Folder holding the debugpy package.
+    pub debugpy: Option<PathBuf>,
+    installing: bool,
+    after_install: Option<Begin>,
+    /// Text revision the debugged program was started from.
+    started_from: Option<(PathBuf, u64)>,
+    /// When to decide that a resumed program is not about to stop again.
+    settle: Option<Instant>,
+    /// Breakpoints of files that are not open.
+    other_breakpoints: Breakpoints,
+    /// Expression and last value.
+    pub watches: Vec<(String, String)>,
+    pub side_row: usize,
+    pub side_scroll: usize,
+    /// Why the last run failed.
+    error: Option<ErrorAt>,
+    /// Line to show in red, while the text is still at this revision.
+    error_mark: Option<(usize, u64)>,
+    runs: u64,
+    tx: SyncSender<Msg>,
+    clipboard: Clipboard,
+    /// Last search: needle, replacement, match case.
+    search: (String, String, bool),
+    /// Keep the cursor on screen; off while the mouse wheel looks elsewhere.
+    follow: bool,
+    last_click: Option<(Instant, Pos)>,
+    selecting: bool,
+    pub quit: bool,
+}
+
+impl App {
+    pub fn new(size: Rect, file: Option<&Path>, clipboard: Clipboard, settings: Settings, truecolor: bool, tx: SyncSender<Msg>) -> Result<Self> {
+        let doc = match file {
+            Some(p) => Document::open(p)?,
+            None => Document::untitled(),
+        };
+        Ok(App {
+            size, theme: Theme::new(settings.theme, truecolor), settings, focus: Pane::Editor, zoomed: false, show_watches: true, menu: None, form: None,
+            message: None, doc, highlight: Highlighter::new()?, clipboard,
+            debugger: None, debugpy: debugger::debugpy_installed(), installing: false, after_install: None, started_from: None,
+            settle: None, other_breakpoints: Breakpoints::new(), watches: vec![], side_row: 0, side_scroll: 0,
+            runner: None, error: None, error_mark: None, runs: 0, tx,
+            search: Default::default(), follow: true, last_click: None, selecting: false, quit: false,
+        })
+    }
+
+    /// Bring scrolling and colours up to date; call before drawing.
+    pub fn prepare(&mut self) {
+        if self.too_small() {
+            return;
+        }
+        if let (Some(r), Some(run)) = (self.output_rect(), &mut self.runner) {
+            run.resize((r.height, r.width));
+        }
+        if let Some(r) = self.layout().watches {
+            let h = r.height.saturating_sub(2).max(1) as usize;
+            let n = self.side_rows().len();
+            self.side_row = self.side_row.min(n.saturating_sub(1));
+            if self.focus == Pane::Watches {
+                self.side_scroll = self.side_scroll.clamp((self.side_row + 1).saturating_sub(h), self.side_row);
+            }
+            self.side_scroll = self.side_scroll.min(n.saturating_sub(h));
+        }
+        let Some(r) = self.text_rect() else { return };
+        let (h, w) = (r.height as usize, r.width as usize);
+        let buf = &self.doc.buffer;
+        let (top, left) = &mut self.doc.scroll;
+        if self.follow {
+            let c = buf.cursor;
+            let col = col_of(&buf.lines()[c.line], c.col);
+            *top = (*top).clamp((c.line + 1).saturating_sub(h), c.line);
+            // Jump sideways in chunks so long lines do not crawl.
+            if col < *left {
+                *left = col.saturating_sub(w / 4);
+            } else if col >= *left + w {
+                *left = if col < w { 0 } else { col + 1 + w / 4 - w };
+            }
+        }
+        let last = buf.lines().len();
+        *top = (*top).min(last - 1);
+        self.highlight.update(buf, *top..(*top + h).min(last));
+    }
+
+    pub fn run(&mut self, cmd: Cmd) {
+        self.menu = None;
+        self.message = None;
+        if cmd.edits() || matches!(cmd, Cmd::Find | Cmd::FindNext | Cmd::Replace | Cmd::GotoLine) {
+            self.focus = Pane::Editor;
+            self.follow = true;
+        }
+        let buf = &mut self.doc.buffer;
+        match cmd {
+            Cmd::Exit => self.guard(Then::Exit),
+            Cmd::New | Cmd::Close => self.guard(Then::New),
+            Cmd::Open => self.open_form(),
+            Cmd::Save => self.save(None),
+            Cmd::SaveAs => self.save_as_form(None),
+            Cmd::Undo => {
+                if !buf.undo() {
+                    self.message = Some("Nothing to undo".into());
+                }
+            }
+            Cmd::Redo => {
+                if !buf.redo() {
+                    self.message = Some("Nothing to redo".into());
+                }
+            }
+            Cmd::Cut | Cmd::Copy => match buf.selected_text() {
+                Some(text) => {
+                    if cmd == Cmd::Cut {
+                        buf.delete();
+                    }
+                    self.clipboard.copy(text);
+                }
+                None => self.message = Some("Select some text first (Shift+arrows or mouse)".into()),
+            },
+            Cmd::Paste => buf.insert(&self.clipboard.paste()),
+            Cmd::SelectAll => buf.select_all(),
+            Cmd::Find | Cmd::Replace => self.search_form(cmd),
+            Cmd::FindNext if self.search.0.is_empty() => self.search_form(Cmd::Find),
+            Cmd::FindNext => {
+                self.find_next();
+            }
+            Cmd::GotoLine => {
+                let mut f = Form::new(FormKind::Goto, "Go to line", &["OK", "Cancel"]);
+                f.fields.push(("Line", Input::new("")));
+                self.form = Some(f);
+            }
+            Cmd::Run => self.start_run(),
+            Cmd::Stop => match self.runner.as_mut().filter(|r| r.running()) {
+                Some(r) => {
+                    r.stop();
+                    self.message = Some("Stopping...".into());
+                }
+                None if self.debugger.take().is_some() => self.message = Some("Stopped".into()),
+                None => self.message = Some("Nothing is running".into()),
+            },
+            Cmd::StepInto => self.step(Resume::Into, Begin::Step),
+            Cmd::StepOver => self.step(Resume::Over, Begin::Step),
+            Cmd::StepOut => {
+                if self.paused() {
+                    self.step(Resume::Out, Begin::Step);
+                } else {
+                    self.message = Some("Step out works while the program is paused".into());
+                }
+            }
+            Cmd::RunToCursor => self.run_to_cursor(),
+            Cmd::Pause => match self.debugger.as_mut().filter(|d| !d.stopped) {
+                Some(d) => d.pause(),
+                None => self.message = Some("Nothing is running under the debugger (start it with F7 or F8)".into()),
+            },
+            Cmd::ToggleBreakpoint => {
+                self.focus = Pane::Editor;
+                self.toggle_breakpoint(self.doc.buffer.cursor.line);
+            }
+            Cmd::ClearBreakpoints => {
+                buf.set_breakpoints(Default::default());
+                let others = std::mem::take(&mut self.other_breakpoints);
+                if let Some(d) = &mut self.debugger {
+                    others.keys().chain(&self.doc.path).for_each(|p| d.set_breakpoints(p, Default::default()));
+                }
+            }
+            Cmd::AddWatch => {
+                let word = buf.selected_text().filter(|s| !s.contains('\n')).or_else(|| buf.word_at_cursor());
+                let mut f = Form::new(FormKind::Watch, "Add watch", &["Add", "Cancel"]);
+                f.fields.push(("Expression", Input::new(word.unwrap_or_default())));
+                self.form = Some(f);
+            }
+            Cmd::GotoError => match self.error.clone() {
+                Some(e) => self.visit(e.path, e.line),
+                None => self.message = Some("The last run had no error".into()),
+            },
+            Cmd::Menu => self.menu = Some((0, 0)),
+            Cmd::Theme(name) => {
+                self.theme = self.theme.with(name);
+                self.settings.theme = name;
+                if let Err(e) = self.settings.save() {
+                    self.message = Some(format!("The theme will not be remembered: {e}"));
+                }
+            }
+            Cmd::Keys => self.info("Keys", KEYS),
+            Cmd::About => self.info("About", &[
+                concat!("BIBI ", env!("CARGO_PKG_VERSION")),
+                "A Borland-style IDE for Python",
+            ]),
+            Cmd::Zoom => self.zoomed = !self.zoomed,
+            Cmd::UserScreen => {
+                // Like Alt+F5 in Turbo Pascal: flip to the full output screen and back.
+                let showing = self.zoomed && self.focus == Pane::Output;
+                self.zoomed = !showing;
+                self.focus = if showing { Pane::Editor } else { Pane::Output };
+            }
+            Cmd::NextPane => {
+                self.focus = match self.focus {
+                    Pane::Editor => Pane::Output,
+                    Pane::Output if self.watches_visible() => Pane::Watches,
+                    _ => Pane::Editor,
+                }
+            }
+            Cmd::ToggleWatches => {
+                self.show_watches = !self.show_watches;
+                if self.show_watches && !self.watches_visible() {
+                    self.message = Some("Watches need a window at least 72 columns wide".into());
+                }
+                self.keep_focus_visible();
+            }
+        }
+    }
+
+    pub fn message(&mut self, m: Msg) {
+        match m {
+            Msg::Output(id, bytes) => self.output(id, &bytes),
+            Msg::Exited(id, status) => self.exited(id, status),
+            Msg::Dap(id, v) => {
+                let effects = self.debugger.as_mut().filter(|d| d.id() == id).map(|d| d.handle(v));
+                effects.into_iter().flatten().for_each(|e| self.effect(e));
+            }
+            Msg::DapClosed(id) => {
+                // Normally the program's own exit is reported first or right after.
+                if self.debugger.as_ref().is_some_and(|d| d.id() == id) {
+                    self.end_debugging();
+                    if self.runner.is_none() {
+                        self.message = Some("The debugger could not start (it needs Python 3.8 or newer)".into());
+                    }
+                }
+            }
+            Msg::Debugpy(r) => {
+                self.installing = false;
+                let begin = self.after_install.take();
+                match r {
+                    Ok(dir) => {
+                        self.debugpy = Some(dir);
+                        self.message = Some("The debugger is ready".into());
+                        if let Some(b) = begin.filter(|_| self.form.is_none() && !self.busy()) {
+                            self.begin(Then::Debug(b));
+                        }
+                    }
+                    Err(e) => self.message = Some(format!("Download failed: {e}")),
+                }
+            }
+            Msg::Input(ev) => self.event(ev),
+            Msg::InputClosed | Msg::Terminate => {}
+        }
+    }
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned()
+}
+
+const KEYS: &[&str] = &[
+    "F2  Save            F3  Open",
+    "F5  Run/continue    F6  Next pane",
+    "F7  Step into       F8  Step over",
+    "Shift+F8  Step out  ^W  Add watch",
+    "F4  To cursor       F9  Breakpoint",
+    "F10 Menu            ^Q  Exit",
+    "",
+    "^Z ^Y  Undo, redo   ^X ^C ^V  Clipboard",
+    "^F ^L  Find, next   ^R  Replace",
+    "^G  Go to line      Shift+arrows  Select",
+    "^F2 Stop program    ^E  Go to error",
+    "",
+    "On a Mac you may need fn+F-key.",
+];
