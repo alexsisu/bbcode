@@ -1,5 +1,6 @@
 //! What is open over the panes: at most one thing, which gets the keys and the mouse.
 use super::*;
+use crate::form::plain;
 
 pub enum Overlay {
     /// Open menu and highlighted item.
@@ -92,7 +93,7 @@ impl App {
             KeyCode::Down => return self.show_menu(m, step(i, 1)),
             KeyCode::Up => return self.show_menu(m, step(i, items.len() - 1)),
             KeyCode::Enter => items[i].cmd,
-            KeyCode::Char(c) => {
+            KeyCode::Char(c) if plain(k) => {
                 items.iter().find(|it| hotkey(it.label) == Some(c.to_ascii_lowercase())).and_then(|it| it.cmd)
             }
             _ => Cmd::from_key(k),

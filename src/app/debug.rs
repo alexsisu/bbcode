@@ -14,10 +14,6 @@ pub struct Later {
 }
 
 impl App {
-    pub(super) fn folder_python(&self) -> Option<PathBuf> {
-        find_python(&self.folder()).ok().map(|p| p.exe)
-    }
-
     pub(super) fn launch_debug(&mut self, begin: Begin) {
         let Some(path) = self.files.doc().path.clone() else { return };
         if self.debugpy.is_none() && self.installing.is_some_and(|p| std::ptr::eq(p, &DEBUGPY)) {
@@ -25,7 +21,7 @@ impl App {
             return;
         }
         let Some(debugpy) = self.debugpy.clone() else {
-            let mut f = Form::new(FormKind::GetDebugpy(self.files.doc().id, begin), "Debugger", &["Download", "Cancel"]);
+            let mut f = Form::new(FormKind::GetDebugpy(begin), "Debugger", &["Download", "Cancel"]);
             f.body = vec![
                 "Debugging needs debugpy, which is not installed yet.".into(),
                 "Download it once from PyPI? Your projects are not touched.".into(),
@@ -50,7 +46,9 @@ impl App {
 
     /// Resume a paused program, or begin debugging if nothing is running.
     pub(super) fn step(&mut self, how: Resume, begin: Begin) {
-        if !self.session.resume(how) {
+        if self.session.resume(how) {
+            self.touched = false;
+        } else {
             self.begin(Then::Debug(begin));
         }
     }
@@ -63,6 +61,7 @@ impl App {
         } else if self.session.paused() {
             if let Some(p) = &self.files.doc().path {
                 self.session.run_to(p, line);
+                self.touched = false;
             }
         } else {
             self.begin(Then::Debug(Begin::To(line)));
@@ -85,7 +84,8 @@ impl App {
     /// The time `deadline` gave has come.
     pub fn tick(&mut self) {
         if self.session.tick() {
-            if self.focus == Pane::Editor && !self.covered() {
+            // It may want input. But whoever has started on something else is left alone.
+            if self.focus == Pane::Editor && !self.covered() && !self.touched {
                 self.focus = Pane::Output;
             }
             self.message = Some("Running...".into());
@@ -114,7 +114,8 @@ impl App {
             Effect::Process(_) => {} // the session's own business
             Effect::Stopped => {
                 self.message = None;
-                self.show_frame();
+                self.evaluate_watches();
+                self.show_place();
             }
             Effect::Watched(expr, value) => {
                 if let Some(w) = self.watches.iter_mut().find(|w| w.0 == expr) {
@@ -126,12 +127,17 @@ impl App {
         }
     }
 
-    /// Bring the selected stack frame into the editor and refresh the watches.
-    pub(super) fn show_frame(&mut self) {
+    /// Once per stop and frame: a watch is Python code, and may change something.
+    fn evaluate_watches(&mut self) {
         let Some(d) = self.session.debugger_mut() else { return };
         for (expr, _) in &self.watches {
             d.watch(expr);
         }
+    }
+
+    /// Bring the selected stack frame into the editor.
+    fn show_place(&mut self) {
+        let Some(d) = self.session.debugger() else { return };
         let Some((path, at)) = d.place().map(|(p, at)| (p.to_path_buf(), at)) else {
             self.message = Some("Stopped where there is no source to show".into());
             return;
@@ -143,9 +149,12 @@ impl App {
         }
         // Half a line typed for the program must not end up in the source.
         let typing = self.program_listens() && self.session.typing();
+        let (before, led) = (self.files.doc().id, self.led_to);
         if !self.open_path(&path) {
             return;
         }
+        let now = self.files.doc().id;
+        self.led_to = if now == before { led } else { Some(now) };
         self.files.doc_mut().buffer.goto_line(at.line + 1);
         self.follow = true;
         if typing {
@@ -157,8 +166,9 @@ impl App {
     pub(super) fn end_debugging(&mut self) {
         self.later = None;
         let Some(d) = self.session.end_debugging() else { return };
-        // Stepping may have led to another file; come back to the one being worked on.
-        if self.files.doc().path.as_ref() != Some(&d.script) {
+        // If stepping has led to this file, come back. If the user went here, stay.
+        let led = self.led_to.take() == Some(self.files.doc().id);
+        if led && self.files.doc().path.as_ref() != Some(&d.script) {
             if self.covered() {
                 self.later = Some(Later { doc: self.files.doc().id, to: Some(d.script.clone()) });
             } else {
@@ -180,7 +190,7 @@ impl App {
         }
         match self.later.take().filter(|l| l.doc == self.files.doc().id) {
             Some(Later { to: Some(script), .. }) => self.return_to(&script),
-            Some(Later { to: None, .. }) if self.session.paused() => self.show_frame(),
+            Some(Later { to: None, .. }) if self.session.paused() => self.show_place(),
             _ => {}
         }
     }
@@ -217,12 +227,14 @@ impl App {
         let rows = self.side_rows();
         let Some((what, _, text)) = rows.get(self.side_row) else { return };
         match (*what, self.session.debugger_mut()) {
-            (Side::Frame(i), Some(d)) => {
+            // Only while paused: until the next stop is known, this is about the last one.
+            (Side::Frame(i), Some(d)) if d.stopped => {
                 d.select_frame(i);
-                self.show_frame();
+                self.evaluate_watches();
+                self.show_place();
                 self.focus = Pane::Watches;
             }
-            (Side::Var(i), Some(d)) if d.vars[i].expandable() => d.toggle_var(i),
+            (Side::Var(i), Some(d)) if d.stopped && d.vars[i].expandable() => d.toggle_var(i),
             (Side::Var(_) | Side::Watch(_), _) => {
                 // The whole value, for when the pane is too narrow.
                 let chars: Vec<char> = text.trim().chars().take(600).collect();

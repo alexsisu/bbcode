@@ -1,4 +1,7 @@
 # Answers bbcode's requests with jedi. Reads and writes one JSON object per line.
+# It runs under the user's own Python. The project's environment is only read: jedi loads
+# no compiled modules from it, and its Python is never started.
+import glob
 import json
 import sys
 
@@ -13,7 +16,9 @@ except Exception:
 def answer(q):
     if jedi is None:
         return {"error": "it needs Options > Smart Python"}
-    script = jedi.Script(q["text"], path=q["path"], project=jedi.Project(q["root"]))
+    libs = glob.glob(glob.escape(q["venv"]) + "/lib/python3*/site-packages") if q["venv"] else []
+    project = jedi.Project(q["root"], added_sys_path=libs, load_unsafe_extensions=False)
+    script = jedi.Script(q["text"], path=q["path"], project=project)
     at = q["line"], q["column"]
     if q["method"] == "complete":
         found = script.complete(*at)

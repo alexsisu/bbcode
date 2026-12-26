@@ -11,7 +11,8 @@ impl App {
         self.begin(if any { Then::Debug(Begin::Run) } else { Then::Run });
     }
 
-    /// Run or debug the file on screen, saving it first.
+    /// Run or debug the file on screen. The only way to start a program: whatever was saved or
+    /// answered on the way, everything is checked again here.
     pub(super) fn begin(&mut self, then: Then) {
         if self.session.busy() {
             self.message = Some("Already running; Ctrl+F2 stops it".into());
@@ -22,7 +23,9 @@ impl App {
         if self.files.doc().buffer.modified() || !on_disk {
             return self.save(Some(then));
         }
-        self.reload_if_changed();
+        if !self.reload_if_changed() {
+            return; // running it would run something else than what is on screen
+        }
         if let Err(e) = self.files.save_others() {
             return self.fail(e);
         }
@@ -34,6 +37,8 @@ impl App {
         self.error_mark = None;
         self.message = None;
         self.later = None;
+        self.lookup = None; // the user has moved on
+        self.led_to = None;
     }
 
     pub(super) fn output_size(&self) -> (u16, u16) {
@@ -55,7 +60,7 @@ impl App {
     pub(super) fn exited(&mut self, id: u64, status: ExitStatus) {
         let Some(Ended { script, signal, code }) = self.session.exited(id, status) else { return };
         self.end_debugging();
-        self.tree.refresh(); // the program may have written files
+        self.refresh_tree(); // the program may have written files
         let name = file_name(&script);
         // Keys typed for the program must not land in the source, so the focus stays put.
         let back = if self.focus == Pane::Output { ". Esc returns to the editor" } else { "" };

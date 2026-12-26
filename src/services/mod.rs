@@ -24,6 +24,9 @@ pub enum Request {
 pub struct Snapshot {
     pub path: Option<PathBuf>,
     pub root: PathBuf,
+    /// The environment the file would run in. Look, but do not run anything in it: the user
+    /// may not trust the project.
+    pub venv: Option<PathBuf>,
     pub text: String,
     pub cursor: Pos,
 }

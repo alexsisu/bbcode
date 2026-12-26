@@ -1,6 +1,6 @@
 //! Completion from Python's own words and the names already in the file.
 use super::*;
-use std::{collections::HashMap, thread};
+use std::{collections::{HashMap, HashSet}, thread};
 
 const KEYWORDS: &str = "False None True and as assert async await break case class continue def del elif else except \
     finally for from global if import in is lambda match nonlocal not or pass raise return try while with yield";
@@ -54,7 +54,8 @@ fn words(at: &Snapshot) -> Vec<Item> {
     seen.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
     let mut items: Vec<Item> = seen.into_iter().map(|(w, _)| Item { label: w.into(), kind: "word".into() }).collect();
     if !member {
-        items.retain(|i| !known("", KEYWORDS).chain(known("", BUILTINS)).any(|k| k.label == i.label));
+        let own: HashSet<&str> = KEYWORDS.split_whitespace().chain(BUILTINS.split_whitespace()).collect();
+        items.retain(|i| !own.contains(i.label.as_str()));
         items.extend(known("keyword", KEYWORDS).chain(known("builtin", BUILTINS)));
     }
     items
@@ -65,7 +66,7 @@ fn words_know_members_from_names() {
     let at = |text: &str| {
         let line = text.matches('\n').count();
         let col = text.len() - text.rfind('\n').map_or(0, |i| i + 1);
-        Snapshot { path: None, root: "/".into(), text: text.into(), cursor: Pos { line, col } }
+        Snapshot { path: None, root: "/".into(), venv: None, text: text.into(), cursor: Pos { line, col } }
     };
     let has = |v: &[Item], w: &str| v.iter().any(|i| i.label == w);
     let v = words(&at("total = cart.price\ntot"));

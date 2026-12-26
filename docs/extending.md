@@ -10,16 +10,19 @@ Add a line to `~/.config/bbcode/config.toml` (in double quotes, write `\"` for a
 
 It reads one JSON object per line and must write exactly one line in reply to each:
 
-    {"id": 1, "method": "complete", "path": "/p/a.py", "root": "/p", "text": "...", "line": 3, "column": 5}
+    {"id": 1, "method": "complete", "path": "/p/a.py", "root": "/p", "text": "...", "venv": "/p/.venv", "line": 3, "column": 5}
     {"items": [{"label": "hello", "kind": "snippet"}]}
 
 - `line` counts from 1, `column` from 0, in characters. `path` is null for an unsaved file.
+- `venv` is the environment the file would run in, or null. Read it if you like, but do not start
+  its Python: requests come while typing, and the user may not trust the project.
+- Your service gets the whole text of the file being edited.
 - `label` replaces the partial word before the cursor. `kind` is shown beside it.
 - `definition` expects `{"path": "/p/b.py", "line": 10}`.
 - Reply `{}` to methods you do not know: more may be added.
 - Flush after each line. While you are busy, only the newest request of each method waits for you.
 - Answer within 20 seconds, or the process is stopped and started again for the next request.
-  After three failures in a row BBCode leaves it alone until the next start.
+  After three failures in a row BBCode leaves it alone for a minute before the next try.
 - To say that you cannot work, reply `{"error": "why"}`.
 
 A complete example:

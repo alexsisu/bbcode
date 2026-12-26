@@ -66,7 +66,11 @@ struct TerminalGuard;
 impl TerminalGuard {
     fn enter() -> Result<Self> {
         let default_hook = std::panic::take_hook();
+        let ui = thread::current().id();
         std::panic::set_hook(Box::new(move |info| {
+            if thread::current().id() != ui {
+                return; // the screen is still in use; that thread's work just gets no answer
+            }
             restore(); // first, so the panic message lands on the normal screen
             default_hook(info);
         }));

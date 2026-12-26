@@ -15,7 +15,7 @@ use crate::{
     command::{hotkey, Cmd, HINTS, MENUS},
     editor::{
         buffer::{byte_at, col_of, pos, Move, Pos},
-        document::Document,
+        document::{Disk, Document},
         highlight::{Highlighter, Kind},
     },
     packages::{Package, DEBUGPY, JEDI},
@@ -50,6 +50,7 @@ use std::{
 pub use overlay::Overlay;
 use assist::{Completion, Lookup};
 use debug::Later;
+use dialogs::Asked;
 pub use dialogs::{Form, FormKind, Pick, Then};
 pub use layout::MIN_SIZE;
 
@@ -77,15 +78,17 @@ pub struct App {
     pub debugpy: Option<PathBuf>,
     /// The package being downloaded.
     installing: Option<&'static Package>,
-    /// The file to debug after that, and how.
-    after_install: Option<(u64, Begin)>,
+    /// What to debug after that, and how.
+    after_install: Option<(Asked, Begin)>,
     services: Vec<Box<dyn Service>>,
-    /// The Python they were started for.
-    service_python: Option<PathBuf>,
     requests: u64,
     lookup: Option<Lookup>,
     pub completion: Option<Completion>,
     later: Option<Later>,
+    /// The file on screen, if the debugger and not the user went there.
+    led_to: Option<u64>,
+    /// The user has done something since the program was resumed.
+    touched: bool,
     /// Expression and last value.
     pub watches: Vec<(String, String)>,
     pub side_row: usize,
@@ -113,9 +116,9 @@ impl App {
             size, theme: Theme::new(settings.theme, truecolor), settings, focus: Pane::Editor, zoomed: false, show_watches: true, overlay: None,
             message: None, files: Workspace::new(doc),
             tree: Tree::new(root), show_navigator: false, search_files: None, searches: 0, highlight: Highlighter::new()?, clipboard,
-            session: Session::default(), debugpy: DEBUGPY.installed(), installing: None, services: vec![], service_python: None, requests: 0, lookup: None,
+            session: Session::default(), debugpy: DEBUGPY.installed(), installing: None, services: vec![], requests: 0, lookup: None,
             completion: None, after_install: None,
-            later: None, watches: vec![], side_row: 0, side_scroll: 0,
+            later: None, led_to: None, touched: false, watches: vec![], side_row: 0, side_scroll: 0,
             error_mark: None, tx,
             search: Default::default(), follow: true, last_click: None, selecting: false, quit: false,
         })
@@ -324,7 +327,13 @@ impl App {
             Msg::DapClosed(id) => {
                 // Normally the program's own exit is reported first or right after.
                 if self.session.is_debugger(id) {
+                    let stuck = self.session.debugger().is_some_and(|d| d.stuck);
                     self.end_debugging();
+                    if stuck {
+                        self.session.stop();
+                        self.message = Some("The debugger stopped responding".into());
+                        return;
+                    }
                     if self.session.runner().is_none() {
                         self.message = Some("The debugger could not start (it needs Python 3.8 or newer)".into());
                     }
@@ -342,7 +351,7 @@ impl App {
                     Ok(dir) => {
                         self.debugpy = Some(dir);
                         // Carry on only if the user is still where they asked for it.
-                        match after.filter(|(id, _)| *id == self.files.doc().id && !self.covered() && !self.session.busy()) {
+                        match after.filter(|(asked, _)| *asked == self.asked() && !self.covered() && !self.session.busy()) {
                             Some((_, b)) => self.begin(Then::Debug(b)),
                             None => self.message = Some("The debugger is ready".into()),
                         }

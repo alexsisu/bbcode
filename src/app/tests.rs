@@ -749,9 +749,18 @@ fn completes_words_without_getting_in_the_way() {
     assert!(r.a.files.doc().buffer.lines().last().unwrap().len() > 2);
 }
 
-/// Needs a jedi that works: the private copy, or one in the Python on PATH.
+/// Whether there is a jedi: the private copy, or one in the Python on PATH.
+fn smart() -> bool {
+    let python = &pythons_on_path()[0];
+    let own = std::process::Command::new(python).args(["-I", "-c", "import jedi"]).output().is_ok_and(|o| o.status.success());
+    let found = own || JEDI.installed().is_some();
+    if !found { skip("no Python with jedi on PATH (pip install jedi)") }
+    found
+}
+
 #[test]
 fn smart_python_members_and_definitions() {
+    if !smart() { return }
     let mut r = in_project();
     r.a.open_path(&r.dir.path().join("main.py"));
     std::fs::write(r.dir.path().join("shapes.py"), "\nclass Square:\n    def area(self):\n        return 1\n").unwrap();
@@ -760,14 +769,11 @@ fn smart_python_members_and_definitions() {
     typed(&mut r.a, "\n");
     r.a.files.doc_mut().buffer.insert("import shapes\ns = shapes.Square()\ns.area()\n");
     typed(&mut r.a, "s.");
-    let jedi = r.a.services.len() > 1;
     let end = Instant::now() + Duration::from_secs(15);
     loop {
         let found = r.a.completion.as_ref().is_some_and(|c| c.rows().any(|i| i.label == "area" && i.kind == "function"));
         if found { break }
-        if !jedi || Instant::now() > end {
-            return skip("no Python with jedi on PATH (pip install jedi)");
-        }
+        assert!(Instant::now() < end, "jedi works, but nothing was suggested");
         if let Ok(m) = r.rx.recv_timeout(Duration::from_millis(50)) { r.a.message(m) }
     }
     key(&mut r.a, KeyCode::Tab);
@@ -901,12 +907,21 @@ fn giving_up_changes_lasts_for_one_exit_only() {
 #[test]
 fn download_carries_on_only_where_it_was_asked_for() {
     let done = || Msg::Installed("debugpy-1.8.21", Ok("/nowhere".into()));
-    for case in ["same", "other file", "menu"] {
+    for case in ["same", "other file", "menu", "edited", "other name", "ran something"] {
         let (mut r, other) = two_files("one = 1\n");
-        r.a.after_install = Some((r.a.files.doc().id, crate::run::debugger::Begin::Run));
+        r.a.after_install = Some((r.a.asked(), crate::run::debugger::Begin::Run));
         match case {
             "other file" => { r.a.open_path(&other); }
             "menu" => key(&mut r.a, KeyCode::F(10)),
+            "edited" => typed(&mut r.a, "#"),
+            "other name" => {
+                r.a.run(Cmd::SaveAs);
+                typed(&mut r.a, "copy.py\n");
+            }
+            "ran something" => {
+                key(&mut r.a, KeyCode::F(5));
+                r.ends();
+            }
             _ => {}
         }
         r.a.message(done());
@@ -986,18 +1001,24 @@ fn half_typed_input_stays_with_the_program() {
 }
 
 #[test]
-fn suggestions_come_from_the_python_that_runs_the_file() {
-    let mut r = Run::idle("x = 1\n");
-    r.a.start_services();
-    let sub = r.dir.path().join("sub");
-    let python = sub.join(".venv/bin/python");
+fn typing_never_starts_the_projects_python() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut r = Run::idle("import tinylib\n");
+    let python = r.dir.path().join(".venv/bin/python");
+    let lib = r.dir.path().join(".venv/lib/python3.9/site-packages");
     std::fs::create_dir_all(python.parent().unwrap()).unwrap();
-    std::fs::write(&python, "").unwrap();
-    std::fs::write(sub.join("b.py"), "").unwrap();
-    assert_ne!(r.a.service_python.as_ref(), Some(&python));
-    r.a.open_path(&sub.join("b.py"));
-    r.a.run(Cmd::Complete);
-    assert_eq!(r.a.service_python, Some(python));
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(lib.join("tinylib.py"), "def tiny_function(): pass\n").unwrap();
+    std::fs::write(&python, "#!/bin/sh\ntouch \"$(dirname \"$0\")/was_started\"\n").unwrap();
+    std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+    r.a.start_services();
+    r.a.files.doc_mut().buffer.goto_line(2);
+    typed(&mut r.a, "tinylib.");
+    if smart() {
+        r.offers("tiny_function"); // its libraries are known all the same
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!python.with_file_name("was_started").exists());
 }
 
 /// Keys and late events in random order. Whatever happens: no panic, no file with unsaved work
@@ -1142,4 +1163,194 @@ fn dependencies_point_inwards() {
             }
         }
     }
+}
+
+// ---- found by an independent review ----
+
+#[test]
+fn every_open_file_is_saved_whatever_came_first() {
+    let mut r = Run::idle("import helper\n");
+    let h = r.dir.path().join("helper.py");
+    std::fs::write(&h, "print('OLD')\n").unwrap();
+    let prog = r.a.files.doc().path.clone().unwrap();
+    r.a.open_path(&h);
+    ctrl(&mut r.a, 'a');
+    typed(&mut r.a, "print('NEW')");
+    r.a.open_path(&prog);
+    typed(&mut r.a, "# edited too\n");
+    key(&mut r.a, KeyCode::F(5));
+    assert!(r.ends().contains("NEW"));
+    assert_eq!(r.a.files.unsaved(&[]), None);
+}
+
+#[test]
+fn does_not_run_what_is_not_on_screen() {
+    let mut r = Run::idle("print('VISIBLE')\n");
+    let p = r.dir.path().join("prog.py");
+    std::fs::write(&p, b"# coding: latin-1\n# \xe9\nprint('INVISIBLE')\n").unwrap();
+    key(&mut r.a, KeyCode::F(5));
+    assert!(r.a.session.runner().is_none());
+    assert!(r.a.message.as_ref().unwrap().contains("not UTF-8"), "{:?}", r.a.message);
+    // Deleted: ask before making it again.
+    std::fs::remove_file(&p).unwrap();
+    key(&mut r.a, KeyCode::F(5));
+    assert!(r.a.form().unwrap().body[0].contains("deleted") && !p.exists());
+    key(&mut r.a, KeyCode::Left);
+    key(&mut r.a, KeyCode::Enter);
+    assert!(r.ends().contains("VISIBLE") && p.exists());
+}
+
+#[test]
+fn unseen_or_modified_letters_press_no_buttons() {
+    let mut r = Run::idle("x = 1\n");
+    typed(&mut r.a, "#");
+    ctrl(&mut r.a, 'q');
+    ctrl(&mut r.a, 'd');
+    assert!(!r.a.quit && r.a.form().is_some(), "Ctrl+D is not Discard");
+    r.a.event(Event::Resize(39, 12));
+    key(&mut r.a, KeyCode::Char('d'));
+    ctrl(&mut r.a, 'q');
+    r.a.event(Event::Paste("d".into()));
+    assert!(!r.a.quit && r.a.form().is_some());
+    r.a.event(Event::Resize(80, 24));
+    key(&mut r.a, KeyCode::Char('d'));
+    assert!(r.a.quit);
+    let mut clean = app(39, 12);
+    ctrl(&mut clean, 'q');
+    assert!(clean.quit, "nothing to lose");
+}
+
+#[test]
+fn late_definition_does_not_take_the_keyboard() {
+    let (mut r, other) = two_files("print(input('answer? '))\n");
+    let id = look_up(&mut r);
+    key(&mut r.a, KeyCode::F(5));
+    r.shows("answer?");
+    typed(&mut r.a, "a");
+    place(&mut r, id, &other, 1);
+    typed(&mut r.a, "b\n");
+    assert!(r.ends().contains("ab"));
+    assert_eq!(r.a.files.others()[0].buffer.text(), "precioustwo = 2\n");
+}
+
+#[test]
+fn slow_typists_keep_the_keyboard() {
+    let Some(mut r) = debug("import time\nprint('go', flush=True)\ntime.sleep(2.1)\nx = 1\n") else { return };
+    r.a.toggle_breakpoint(3);
+    key(&mut r.a, KeyCode::F(5));
+    r.shows("go");
+    typed(&mut r.a, "a");
+    r.until("stop", |a, _| a.session.paused());
+    typed(&mut r.a, "b");
+    assert_eq!(r.a.files.doc().buffer.lines()[3], "x = 1");
+    assert_eq!(r.a.focus, Pane::Output);
+}
+
+#[test]
+fn the_file_the_user_chose_stays() {
+    let Some(mut r) = debug("import time\ntime.sleep(0.8)\n") else { return };
+    key(&mut r.a, KeyCode::F(8));
+    r.paused_at(1);
+    key(&mut r.a, KeyCode::F(5));
+    let b = r.dir.path().join("other.py");
+    std::fs::write(&b, "two = 2\n").unwrap();
+    r.a.open_path(&b);
+    typed(&mut r.a, "#");
+    r.until("running", |a, _| a.message.as_deref() == Some("Running...") || !a.session.running());
+    typed(&mut r.a, "#");
+    r.ends();
+    assert_eq!((r.a.files.doc().name().as_str(), r.a.files.doc().buffer.text().as_str()), ("other.py", "##two = 2\n"));
+}
+
+#[test]
+fn watches_run_once_per_stop() {
+    let Some(mut r) = debug("xs = [1, 2, 3]\nprint(xs)\n") else { return };
+    r.a.run(Cmd::AddWatch);
+    typed(&mut r.a, "xs.pop()\n");
+    r.a.toggle_breakpoint(1);
+    key(&mut r.a, KeyCode::F(5));
+    r.a.run(Cmd::GotoLine);
+    r.side_shows("xs.pop() = 3");
+    key(&mut r.a, KeyCode::Esc);
+    assert_eq!(r.a.exec_line(), Some(1));
+    key(&mut r.a, KeyCode::F(5));
+    assert!(r.ends().contains("[1, 2]"));
+}
+
+/// A debugger whose adapter is this shell script; the test plays debugpy.
+fn fake_debugger(script: &str) -> Run {
+    use std::os::unix::fs::PermissionsExt;
+    let mut r = Run::idle("x = 1\ny = 2\n");
+    let python = r.dir.path().join(".venv/bin/python");
+    std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+    std::fs::write(&python, format!("#!/bin/sh\n{script}\n")).unwrap();
+    std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+    r.a.debugpy = Some("/nowhere".into());
+    key(&mut r.a, KeyCode::F(8));
+    r
+}
+impl Run {
+    fn stop_event(&mut self) -> i64 {
+        let id = self.a.session.id();
+        self.a.message(Msg::Dap(id, serde_json::json!({"type": "event", "event": "stopped", "body": {"threadId": 1}})));
+        self.a.session.debugger().unwrap().last_request()
+    }
+    fn stack(&mut self, request: i64, line: i64, ok: bool) {
+        let frame = serde_json::json!({"id": 1, "name": "main", "line": line, "source": {"path": self.dir.path().join("prog.py")}});
+        let m = serde_json::json!({"type": "response", "request_seq": request, "success": ok, "body": {"stackFrames": [frame]}});
+        self.a.message(Msg::Dap(self.a.session.id(), m));
+    }
+}
+
+#[test]
+fn old_stack_rows_do_not_hide_the_next_stop() {
+    let mut r = fake_debugger("exec cat > /dev/null");
+    let ask = r.stop_event();
+    r.stack(ask, 1, true);
+    assert!(r.a.session.paused());
+    key(&mut r.a, KeyCode::F(8));
+    let ask = r.stop_event();
+    r.select_side("main :1");
+    key(&mut r.a, KeyCode::Enter);
+    r.stack(ask, 2, true);
+    assert_eq!((r.a.session.paused(), r.a.exec_line()), (true, Some(1)));
+    key(&mut r.a, KeyCode::F(8));
+    let ask = r.stop_event();
+    r.stack(ask, 1, false);
+    assert!(r.a.session.paused(), "stopped, even if nobody can say where");
+}
+
+#[test]
+fn a_deaf_debugger_does_not_freeze_the_ide() {
+    let mut r = fake_debugger("exec sleep 30");
+    r.a.message(Msg::Dap(r.a.session.id(), serde_json::json!({"type": "event", "event": "initialized"})));
+    let ask = r.stop_event();
+    r.stack(ask, 1, true);
+    let start = Instant::now();
+    r.a.run(Cmd::AddWatch);
+    r.a.event(Event::Paste("x".repeat(262_144)));
+    key(&mut r.a, KeyCode::Enter);
+    for _ in 0..300 { r.a.toggle_breakpoint(0); }
+    assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+    r.pump("the end", |a| !a.session.busy());
+    assert_eq!(r.a.message.as_deref(), Some("The debugger stopped responding"));
+}
+
+#[test]
+fn stop_reaches_children_that_outlive_the_program() {
+    let mut r = Run::new(r#"import subprocess, sys, time
+p = subprocess.Popen([sys.executable, '-c', """import signal, time
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+print('ready', flush=True)
+time.sleep(1.8)
+open('survived', 'w').close()
+"""])
+time.sleep(4)
+"#);
+    r.shows("ready");
+    r.a.run(Cmd::Stop);
+    r.ends();
+    std::thread::sleep(Duration::from_millis(2000)); // longer than the child would need
+    assert!(!r.dir.path().join("survived").exists());
 }

@@ -1,5 +1,6 @@
 //! Completion popup and go-to-definition, on top of the services.
 use super::*;
+use std::collections::HashSet;
 
 /// Suggestions for the word that starts at `start`.
 pub struct Completion {
@@ -18,7 +19,7 @@ pub struct Completion {
 /// A definition being looked for, and where the user was when asking.
 pub struct Lookup {
     pub id: u64,
-    from: (u64, u64, Pos),
+    from: (u64, u64, Pos, Pane),
     /// Services that have not answered yet.
     waiting: usize,
     /// Best service that could not work, and why.
@@ -33,9 +34,10 @@ impl Completion {
     fn filter(&mut self) {
         let p = self.prefix.to_lowercase();
         let mut shown: Vec<usize> = vec![];
+        let mut seen = HashSet::new();
         for (i, (_, item)) in self.items.iter().enumerate() {
             let fits = item.label.to_lowercase().starts_with(&p) && item.label != self.prefix;
-            if fits && !shown.iter().any(|&s| self.items[s].1.label == item.label) {
+            if fits && seen.insert(item.label.as_str()) {
                 shown.push(i);
             }
         }
@@ -58,8 +60,7 @@ impl App {
     pub fn start_services(&mut self) {
         self.services.clear();
         self.lookup = None; // its answers will not come
-        self.service_python = self.folder_python();
-        if let Some(python) = self.service_python.clone() {
+        if let Some(python) = pythons_on_path().into_iter().next() {
             self.services.push(Box::new(Process::jedi(python, JEDI.installed())));
         }
         for line in &self.settings.services {
@@ -69,14 +70,11 @@ impl App {
     }
 
     fn ask(&mut self, what: Request) -> u64 {
-        // Suggest from the Python that would run this file.
-        if self.service_python.is_some() && self.folder_python().is_some_and(|p| Some(p) != self.service_python) {
-            self.start_services();
-        }
         self.requests += 1;
         let at = Arc::new(Snapshot {
             path: self.files.doc().path.clone(),
             root: self.tree.root.clone(),
+            venv: find_python(&self.folder()).ok().and_then(|p| p.venv),
             text: self.files.doc().buffer.text(),
             cursor: self.files.doc().buffer.cursor,
         });
@@ -128,9 +126,9 @@ impl App {
         self.lookup = Some(Lookup { id, from: self.whereabouts(), waiting: self.services.len(), failed: None });
     }
 
-    /// Changes when the user edits, moves the cursor or goes to another file.
-    fn whereabouts(&self) -> (u64, u64, Pos) {
-        (self.files.doc().id, self.files.doc().buffer.revision(), self.files.doc().buffer.cursor)
+    /// Changes when the user edits, moves the cursor or goes to another file or pane.
+    fn whereabouts(&self) -> (u64, u64, Pos, Pane) {
+        (self.files.doc().id, self.files.doc().buffer.revision(), self.files.doc().buffer.cursor, self.focus)
     }
 
     pub(super) fn answer(&mut self, id: u64, rank: usize, answer: Answer) {

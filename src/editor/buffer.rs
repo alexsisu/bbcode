@@ -15,7 +15,13 @@ pub fn pos(line: usize, col: usize) -> Pos {
 
 /// Replacing `removed` by `inserted` at `at`; swapping the two undoes it.
 #[derive(Debug)]
-struct Edit { at: Pos, removed: String, inserted: String }
+struct Edit {
+    at: Pos,
+    removed: String,
+    inserted: String,
+    /// Breakpoints that went with the text this replaced; undo and redo bring them back.
+    lost: Vec<usize>,
+}
 
 #[derive(Debug)]
 struct Group {
@@ -78,6 +84,19 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
+/// A displayed character belongs to a word if its base does: accents may be separate.
+fn in_word(grapheme: &str) -> bool {
+    grapheme.starts_with(is_word)
+}
+
+/// Bytes of `s` up to the first displayed character that is (not) part of a word.
+fn run_len(s: &str, word: bool) -> usize {
+    s.graphemes(true).take_while(|g| in_word(g) == word).map(str::len).sum()
+}
+fn run_len_back(s: &str, word: bool) -> usize {
+    s.graphemes(true).rev().take_while(|g| in_word(g) == word).map(str::len).sum()
+}
+
 fn same(a: char, b: char, case: bool) -> bool {
     a == b || (!case && a.to_lowercase().eq(b.to_lowercase()))
 }
@@ -123,6 +142,10 @@ impl Buffer {
 
     pub fn breakpoints(&self) -> &BTreeSet<usize> { &self.breakpoints }
     pub fn set_breakpoints(&mut self, lines: BTreeSet<usize>) {
+        if lines.is_empty() {
+            // Cleared on purpose: undo must not bring any back.
+            self.undo.iter_mut().chain(&mut self.redo).flat_map(|g| &mut g.edits).for_each(|e| e.lost.clear());
+        }
         self.breakpoints = lines.into_iter().filter(|l| *l < self.lines.len()).collect();
     }
 
@@ -139,14 +162,15 @@ impl Buffer {
         ok
     }
 
-    /// Lines `a..=b` are about to become `a..=a + added`.
-    fn move_breakpoints(&mut self, a: Pos, b: Pos, added: usize) {
+    /// Lines `a..=b` are about to become `a..=a + added`. Returns the breakpoints that go.
+    fn move_breakpoints(&mut self, a: Pos, b: Pos, added: usize) -> Vec<usize> {
         let removed = b.line - a.line;
         if self.breakpoints.is_empty() || (removed == 0 && added == 0) {
-            return;
+            return vec![];
         }
         let head_blank = self.lines[a.line][..a.col].trim().is_empty();
         let tail_blank = self.lines[b.line][b.col..].trim().is_empty();
+        let mut lost = vec![];
         self.breakpoints = self.breakpoints.iter().filter_map(|&l| {
             if l < a.line {
                 Some(l)
@@ -157,9 +181,11 @@ impl Buffer {
             } else if l == a.line && !head_blank {
                 Some(l)
             } else {
-                None // the code it was on is gone
+                lost.push(l); // the code it was on is gone
+                None
             }
         }).collect();
+        lost
     }
 
     fn line(&self) -> &str { &self.lines[self.cursor.line] }
@@ -191,8 +217,8 @@ impl Buffer {
 
     pub fn select_word(&mut self, p: Pos) {
         let l = &self.lines[p.line];
-        let start = l[..p.col].char_indices().rev().take_while(|(_, c)| is_word(*c)).last().map_or(p.col, |(i, _)| i);
-        let end = p.col + l[p.col..].chars().take_while(|c| is_word(*c)).map(char::len_utf8).sum::<usize>();
+        let start = p.col - run_len_back(&l[..p.col], true);
+        let end = p.col + run_len(&l[p.col..], true);
         self.select(pos(p.line, start), pos(p.line, end));
     }
 
@@ -218,9 +244,9 @@ impl Buffer {
 
     // ---- editing ----
 
-    /// Swap `a..b` for `text`; returns what was there and where the new text ends.
+    /// Swap `a..b` for `text`; returns what was there, the breakpoints in it, and where the new text ends.
     /// The only function that changes `lines`.
-    fn splice(&mut self, a: Pos, b: Pos, text: &str) -> (String, Pos) {
+    fn splice(&mut self, a: Pos, b: Pos, text: &str) -> (String, Vec<usize>, Pos) {
         let removed = self.slice(a, b);
         let head = &self.lines[a.line][..a.col];
         let tail = &self.lines[b.line][b.col..];
@@ -228,10 +254,10 @@ impl Buffer {
         let last = new.len() - 1;
         let end = pos(a.line + last, new[last].len());
         new[last].push_str(tail);
-        self.move_breakpoints(a, b, last);
+        let lost = self.move_breakpoints(a, b, last);
         self.lines.splice(a.line..=b.line, new);
         self.revision += 1;
-        (removed, end)
+        (removed, lost, end)
     }
 
     /// Apply replacements, given in text order, as one undo step.
@@ -241,9 +267,9 @@ impl Buffer {
         let mut first_end = None;
         // Back to front, so earlier positions stay valid.
         for (a, b, text) in changes.into_iter().rev() {
-            let (removed, end) = self.splice(a, b, &text);
+            let (removed, lost, end) = self.splice(a, b, &text);
             first_end = Some(end);
-            edits.push(Edit { at: a, removed, inserted: text });
+            edits.push(Edit { at: a, removed, inserted: text, lost });
         }
         let Some(end) = first_end else { return self.cursor };
         if self.saved.is_some_and(|s| s > self.undo.len()) {
@@ -274,10 +300,11 @@ impl Buffer {
     }
 
     pub fn undo(&mut self) -> bool {
-        let Some(g) = self.undo.pop() else { return false };
-        for e in g.edits.iter().rev() {
+        let Some(mut g) = self.undo.pop() else { return false };
+        for e in g.edits.iter_mut().rev() {
             let end = end_of(e.at, &e.inserted);
-            self.splice(e.at, end, &e.removed);
+            let (_, lost, _) = self.splice(e.at, end, &e.removed);
+            self.breakpoints.extend(std::mem::replace(&mut e.lost, lost));
         }
         self.finish_history(g.before);
         self.redo.push(g);
@@ -285,10 +312,11 @@ impl Buffer {
     }
 
     pub fn redo(&mut self) -> bool {
-        let Some(g) = self.redo.pop() else { return false };
-        for e in &g.edits {
+        let Some(mut g) = self.redo.pop() else { return false };
+        for e in &mut g.edits {
             let end = end_of(e.at, &e.removed);
-            self.splice(e.at, end, &e.inserted);
+            let (_, lost, _) = self.splice(e.at, end, &e.inserted);
+            self.breakpoints.extend(std::mem::replace(&mut e.lost, lost));
         }
         self.finish_history(g.after);
         self.undo.push(g);
@@ -453,15 +481,14 @@ impl Buffer {
                 return self.right(p);
             }
             let rest = &l[p.col..];
-            let skip = rest.find(is_word).unwrap_or(rest.len());
-            let len = rest[skip..].find(|c| !is_word(c)).unwrap_or(rest.len() - skip);
-            pos(p.line, p.col + skip + len)
+            let skip = run_len(rest, false);
+            pos(p.line, p.col + skip + run_len(&rest[skip..], true))
         } else {
             if p.col == 0 {
                 return self.left(p);
             }
-            let head = l[..p.col].trim_end_matches(|c| !is_word(c));
-            pos(p.line, head.trim_end_matches(is_word).len())
+            let head = p.col - run_len_back(&l[..p.col], false);
+            pos(p.line, head - run_len_back(&l[..head], true))
         }
     }
 
@@ -715,5 +742,36 @@ mod tests {
             // Redo may continue past `last` if the run ended on undos.
             assert!(b.text() == last || states.contains(&b.text()));
         }
+    }
+
+    #[test]
+    fn words_keep_their_accents() {
+        let mut b = Buffer::new("e\u{301}x, y");
+        b.go(Move::WordRight, false);
+        assert_eq!(b.cursor.col, 4);
+        b.go(Move::WordRight, false);
+        b.go(Move::WordLeft, false);
+        assert_eq!(b.cursor.col, 6);
+        b.go(Move::WordLeft, false);
+        assert_eq!(b.cursor.col, 0);
+        b.select_word(pos(0, 3));
+        assert_eq!(b.selected_text().unwrap(), "e\u{301}x");
+    }
+
+    #[test]
+    fn undo_brings_breakpoints_back() {
+        let lines = |b: &Buffer| b.breakpoints().iter().copied().collect::<Vec<_>>();
+        let mut b = Buffer::new("a\nb\nc\nd\ne");
+        for l in [1, 2, 4] { b.toggle_breakpoint(l); }
+        b.select(pos(1, 0), pos(3, 0));
+        b.delete();
+        assert_eq!(lines(&b), [2]);
+        b.undo();
+        assert_eq!(lines(&b), [1, 2, 4]);
+        b.redo();
+        assert_eq!(lines(&b), [2]);
+        b.set_breakpoints(BTreeSet::new());
+        b.undo();
+        assert!(lines(&b).is_empty(), "cleared on purpose");
     }
 }

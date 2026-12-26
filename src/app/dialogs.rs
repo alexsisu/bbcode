@@ -32,13 +32,16 @@ pub enum FormKind {
     StopAndExit,
     Watch,
     /// Offer to download the debugger, then begin.
-    GetDebugpy(u64, Begin),
+    GetDebugpy(Begin),
     /// Offer to download a package.
     Get(&'static Package),
     Find,
     Replace,
     Goto,
 }
+
+/// The situation in which something was asked for.
+pub type Asked = (u64, Option<PathBuf>, u64, u64);
 
 pub type Form = crate::form::Form<FormKind>;
 
@@ -135,9 +138,9 @@ impl App {
                     self.show_watches = true;
                 }
             }
-            FormKind::GetDebugpy(id, begin) => {
+            FormKind::GetDebugpy(begin) => {
                 if self.installing.is_none() {
-                    self.after_install = Some((id, begin));
+                    self.after_install = Some((self.asked(), begin));
                 }
                 self.download(&DEBUGPY);
             }
@@ -201,11 +204,13 @@ impl App {
         }
         self.installing = Some(p);
         self.message = Some("Downloading...".into());
-        let mut pythons = pythons_on_path();
-        if let Some(p) = self.folder_python() {
-            pythons.insert(0, p);
-        }
-        p.install(pythons, self.tx.clone());
+        p.install(pythons_on_path(), self.tx.clone());
+    }
+
+    /// Changes when the user edits, renames or leaves the file, or starts a program.
+    pub(super) fn asked(&self) -> Asked {
+        let doc = self.files.doc();
+        (doc.id, doc.path.clone(), doc.buffer.revision(), self.session.id())
     }
 
     // ---- pickers ----

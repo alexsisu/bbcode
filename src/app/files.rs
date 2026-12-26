@@ -69,6 +69,7 @@ impl App {
     /// Another file is on screen now.
     fn switched(&mut self) {
         self.error_mark = None;
+        self.led_to = None;
         self.follow = true;
         self.focus = Pane::Editor;
         self.reload_if_changed();
@@ -77,11 +78,21 @@ impl App {
         }
     }
 
-    pub(super) fn reload_if_changed(&mut self) {
+    /// False if the text on screen is not what is in the file.
+    pub(super) fn reload_if_changed(&mut self) -> bool {
         match self.files.reload() {
-            Ok(true) => self.follow = true,
-            Ok(false) => {}
-            Err(e) => self.fail(e),
+            Ok(changed) => self.follow |= changed,
+            Err(e) => {
+                self.fail(e);
+                return false;
+            }
+        }
+        true
+    }
+
+    pub(super) fn refresh_tree(&mut self) {
+        if self.show_navigator {
+            self.tree.refresh();
         }
     }
 
@@ -94,11 +105,15 @@ impl App {
     pub(super) fn save(&mut self, then: Option<Then>) {
         if self.files.doc().path.is_none() {
             self.save_as_form(then);
-        } else if self.files.doc().changed_on_disk() {
-            let what = format!("{} was changed by another program.", self.files.doc().name());
-            self.overwrite_form(what, None, then);
         } else {
-            self.write(None, then);
+            let name = self.files.doc().name();
+            match self.files.doc().disk() {
+                Disk::Same => self.write(None, then),
+                Disk::Changed => self.overwrite_form(format!("{name} was changed by another program."), None, then),
+                Disk::Gone => {
+                    self.overwrite_form(format!("{name} was deleted by another program. Save it again?"), None, then)
+                }
+            }
         }
     }
 
@@ -110,10 +125,12 @@ impl App {
         match done {
             Ok(()) => {
                 self.message = Some(format!("Saved {}", self.files.doc().name()));
-                self.tree.refresh(); // it may be new
+                self.refresh_tree(); // it may be new
                 match then {
                     // There may be more files to ask about.
                     Some(t @ Then::Exit(_)) => self.guard(t),
+                    // Nor is this file all that a program may read.
+                    Some(t @ (Then::Run | Then::Debug(_))) => self.begin(t),
                     Some(t) => self.proceed(t),
                     None => {}
                 }

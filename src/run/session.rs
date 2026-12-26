@@ -7,7 +7,7 @@ use super::{
 use crate::{workspace::Breakpoints, msg::Msg};
 use anyhow::{Context, Result};
 use portable_pty::ExitStatus;
-use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
@@ -17,8 +17,6 @@ use std::{
 
 /// A resumed program that has not stopped again by then is running freely.
 const SETTLE: Duration = Duration::from_millis(300);
-/// A key this recent means the user is in the middle of a line.
-const TYPING: Duration = Duration::from_millis(1500);
 
 #[derive(Default)]
 pub struct Session {
@@ -27,8 +25,8 @@ pub struct Session {
     runner: Option<Runner>,
     debugger: Option<Debugger>,
     settle: Option<Instant>,
-    /// Last key typed for the program, until Enter.
-    typed: Option<Instant>,
+    /// The user has typed something for the program and not finished the line.
+    typing: bool,
     /// Why the program failed.
     error: Option<ErrorAt>,
 }
@@ -43,7 +41,6 @@ impl Session {
     pub fn debugger_mut(&mut self) -> Option<&mut Debugger> { self.debugger.as_mut() }
     pub fn error(&self) -> Option<&ErrorAt> { self.error.as_ref() }
 
-    #[cfg(test)]
     pub fn id(&self) -> u64 { self.id }
 
     pub fn running(&self) -> bool { self.runner.as_ref().is_some_and(Runner::running) }
@@ -112,23 +109,22 @@ impl Session {
     }
 
     pub fn key(&mut self, k: KeyEvent) {
-        self.typed = Some(Instant::now()).filter(|_| k.code != KeyCode::Enter);
+        let ends = k.code == KeyCode::Enter || (k.modifiers == KeyModifiers::CONTROL && matches!(k.code, KeyCode::Char('c' | 'd' | 'u')));
+        self.typing = !ends;
         if let Some(r) = &mut self.runner {
             r.key(k);
         }
     }
 
     pub fn paste(&mut self, text: &str) {
-        self.typed = Some(Instant::now()).filter(|_| !text.ends_with(['\n', '\r']));
+        self.typing = !text.ends_with(['\n', '\r']);
         if let Some(r) = &mut self.runner {
             r.paste(text);
         }
     }
 
-    /// The user is typing something for the program right now.
-    pub fn typing(&self) -> bool {
-        self.typed.is_some_and(|t| t.elapsed() < TYPING)
-    }
+    /// The user is in the middle of a line for the program.
+    pub fn typing(&self) -> bool { self.typing }
 
     // ---- what happens to it ----
 
@@ -160,7 +156,7 @@ impl Session {
         effects.retain(|e| match e {
             Effect::Process(pid) => {
                 if let Some(r) = &mut self.runner {
-                    r.debuggee = Some(*pid);
+                    r.set_debuggee(*pid);
                 }
                 false
             }

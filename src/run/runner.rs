@@ -8,9 +8,9 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
+        atomic::{AtomicUsize, Ordering::SeqCst},
         mpsc::{channel, RecvTimeoutError, Sender, SyncSender},
-        Arc,
+        Arc, Mutex, MutexGuard, PoisonError,
     },
     thread,
     time::{Duration, Instant},
@@ -25,20 +25,57 @@ pub struct Runner {
     pub python: String,
     master: Box<dyn MasterPty + Send>,
     input: Sender<Vec<u8>>,
-    pid: i32,
-    /// Under the debugger, the program itself: it has its own process group.
-    pub debuggee: Option<i32>,
+    group: Arc<Group>,
     /// The user asked it to stop.
     pub stopping: bool,
-    /// Set once the process is reaped; its pid must not be signalled after that.
-    done: Arc<AtomicBool>,
     /// Raw recent output, replayed when the pane changes size.
     log: Vec<u8>,
     term: vt100::Parser,
     pub ended: Option<ExitStatus>,
 }
 
-pub struct Python { pub exe: PathBuf, label: String, venv: Option<PathBuf> }
+pub struct Python { pub exe: PathBuf, label: String, pub venv: Option<PathBuf> }
+
+/// How long a program may take to end when asked to.
+const GRACE: Duration = Duration::from_secs(1);
+
+/// The processes of a run: the first one leads a group, and so does a debugged program.
+struct Group {
+    pid: i32,
+    debuggee: Mutex<Option<i32>>,
+    /// Until the first process is reaped its number cannot be given to another one, so
+    /// signalling the group is safe even after it has exited.
+    reaped: Mutex<bool>,
+    asked: Mutex<Option<Instant>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(PoisonError::into_inner) }
+
+impl Group {
+    fn signal(&self, sig: i32) {
+        let reaped = lock(&self.reaped);
+        if !*reaped {
+            for p in lock(&self.debuggee).into_iter().chain([self.pid]).filter(|p| *p > 1) {
+                unsafe { libc::killpg(p, sig) };
+            }
+        }
+    }
+
+    fn ask_to_end(&self) {
+        lock(&self.asked).get_or_insert_with(Instant::now);
+        self.signal(libc::SIGTERM);
+    }
+
+    /// Wait until the first process has exited, without reaping it.
+    fn wait_for_exit(&self) {
+        let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
+        while unsafe { libc::waitid(libc::P_PID, self.pid as libc::id_t, info.as_mut_ptr(), libc::WEXITED | libc::WNOWAIT) } != 0 {
+            if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                return;
+            }
+        }
+    }
+}
 
 impl Python {
     /// A command in this Python's environment.
@@ -61,7 +98,7 @@ pub fn pythons_on_path() -> Vec<PathBuf> {
     let path = env::var_os("PATH").unwrap_or_default();
     ["python3", "python"].iter()
         .flat_map(|name| env::split_paths(&path).map(move |d| d.join(name)))
-        .filter(|p| p.is_file())
+        .filter(|p| p.is_absolute() && p.is_file()) // "." on PATH would mean the project
         .collect()
 }
 
@@ -153,25 +190,40 @@ impl Runner {
                 count.fetch_add(1, SeqCst);
             }
         });
-        let done = Arc::new(AtomicBool::new(false));
-        let flag = done.clone();
+        let group = Arc::new(Group { pid, debuggee: Mutex::new(None), reaped: Mutex::new(false), asked: Mutex::new(None) });
+        let g = group.clone();
         thread::spawn(move || {
-            let status = child.wait().unwrap_or_else(|_| ExitStatus::with_exit_code(1));
-            flag.store(true, SeqCst);
+            g.wait_for_exit();
+            let exited = Instant::now();
+            let asked = || *lock(&g.asked);
             // Let the last output through first. A background child may hold the
-            // terminal open for ever, so give up once nothing more arrives.
+            // terminal open for ever, so give up once nothing more arrives, or soon anyway.
             let mut seen = chunks.load(SeqCst);
+            let mut open = false;
             while eof.recv_timeout(Duration::from_millis(200)) == Err(RecvTimeoutError::Timeout) {
                 let now = chunks.load(SeqCst);
-                if now == seen {
+                open = true;
+                if now == seen || exited.elapsed() > 2 * GRACE || asked().is_some_and(|t| t.elapsed() > GRACE) {
                     break;
                 }
+                open = false;
                 seen = now;
             }
+            if let Some(t) = asked() {
+                // The rest of the group was asked to end too, and gets the same time for it.
+                let end = if open { t + GRACE } else { (t + GRACE).min(exited + Duration::from_millis(200)) };
+                thread::sleep(end.saturating_duration_since(Instant::now()));
+                g.signal(libc::SIGKILL);
+            }
+            let status = {
+                let mut reaped = lock(&g.reaped);
+                *reaped = true;
+                child.wait().unwrap_or_else(|_| ExitStatus::with_exit_code(1))
+            };
             let _ = tx.send(Msg::Exited(id, status));
         });
         Ok(Runner {
-            script: script.into(), python: label, debuggee: None, stopping: false, master: pair.master, input, pid, done,
+            script: script.into(), python: label, stopping: false, master: pair.master, input, group,
             log: vec![], term: vt100::Parser::new(size.0, size.1, SCROLLBACK), ended: None,
         })
     }
@@ -204,20 +256,19 @@ impl Runner {
         s.set_scrollback(s.scrollback().saturating_add_signed(up));
     }
 
-    pub fn pid(&self) -> i32 { self.pid }
+    pub fn pid(&self) -> i32 { self.group.pid }
 
-    fn signal(&self, sig: i32) {
-        signal_groups(&self.done, self.pid, self.debuggee, sig);
-    }
+    /// Under the debugger, the program itself is another process with its own group.
+    pub fn set_debuggee(&mut self, pid: i32) { *lock(&self.group.debuggee) = Some(pid) }
 
     /// Ask the program to end, and insist a second later.
     pub fn stop(&mut self) {
         self.stopping = true;
-        self.signal(libc::SIGTERM);
-        let (pid, debuggee, done) = (self.pid, self.debuggee, self.done.clone());
+        self.group.ask_to_end();
+        let group = self.group.clone();
         thread::spawn(move || {
-            thread::sleep(Duration::from_secs(1));
-            signal_groups(&done, pid, debuggee, libc::SIGKILL);
+            thread::sleep(GRACE);
+            group.signal(libc::SIGKILL);
         });
     }
 
@@ -272,23 +323,17 @@ impl Runner {
 
 impl Drop for Runner {
     fn drop(&mut self) {
-        self.signal(libc::SIGTERM);
+        if *lock(&self.group.reaped) {
+            return;
+        }
+        self.group.ask_to_end();
         let t = Instant::now();
-        while !self.done.load(SeqCst) {
+        while !*lock(&self.group.reaped) {
             if t.elapsed() > Duration::from_millis(300) {
-                self.signal(libc::SIGKILL);
+                self.group.signal(libc::SIGKILL);
                 break;
             }
             thread::sleep(Duration::from_millis(5));
-        }
-    }
-}
-
-/// Signal the program and its children: each leads its own process group.
-fn signal_groups(done: &AtomicBool, pid: i32, debuggee: Option<i32>, sig: i32) {
-    if !done.load(SeqCst) {
-        for p in debuggee.into_iter().chain([pid]).filter(|p| *p > 1) {
-            unsafe { libc::killpg(p, sig) };
         }
     }
 }

@@ -1,6 +1,6 @@
 //! The open files: which one is active, what would be lost, and the breakpoints in them.
 //! Nothing else can switch files, so nothing can switch them unnoticed.
-use crate::editor::document::Document;
+use crate::editor::document::{Disk, Document};
 use anyhow::{bail, Result};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -104,7 +104,7 @@ impl Workspace {
     /// Says whether it did.
     pub fn reload(&mut self) -> Result<bool> {
         let doc = &self.active;
-        let Some(path) = doc.path.as_deref().filter(|_| !doc.buffer.modified() && doc.changed_on_disk()) else {
+        let Some(path) = doc.path.as_deref().filter(|_| !doc.buffer.modified() && doc.disk() == Disk::Changed) else {
             return Ok(false);
         };
         let mut new = Document::open(path)?;
@@ -127,8 +127,8 @@ impl Workspace {
     /// Before a run: the program may import any open file.
     pub fn save_others(&mut self) -> Result<()> {
         for d in self.others.iter_mut().filter(|d| d.path.is_some() && d.buffer.modified()) {
-            if d.changed_on_disk() {
-                bail!("{} was changed by another program; open it and save it first", d.name());
+            if d.disk() != Disk::Same {
+                bail!("{} was changed or deleted by another program; open it and save it first", d.name());
             }
             d.save()?;
         }

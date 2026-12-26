@@ -2,7 +2,7 @@
 use super::*;
 use serde_json::{json, Value};
 use std::{
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     os::unix::process::CommandExt,
     process::{Child, Command, Stdio},
     sync::{
@@ -10,15 +10,18 @@ use std::{
         Condvar, Mutex, MutexGuard, PoisonError,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const JEDI: &str = include_str!("jedi_service.py");
 
 /// Long, because the first look at a big library is slow on an old machine.
 const LIMIT: Duration = Duration::from_secs(20);
-/// Failures in a row after which a service is left alone.
+/// Failures in a row after which a service is left alone for a while.
 const TRIES: usize = 3;
+
+/// Longest answer that is read.
+const ANSWER_MAX: u64 = 16 << 20;
 
 type Job = (Request, Arc<Snapshot>, Reply);
 
@@ -72,6 +75,7 @@ fn work(shared: &Shared, mut command: Command, limit: Duration) {
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0);
     let mut line: Option<Talk> = None;
     let mut failures = 0;
+    let mut rest_until = Instant::now();
     loop {
         let mut s = shared.lock();
         while s.jobs.is_empty() && !s.closed {
@@ -81,9 +85,9 @@ fn work(shared: &Shared, mut command: Command, limit: Duration) {
             return;
         }
         let job = s.jobs.remove(0);
-        if failures >= TRIES {
+        if failures >= TRIES && Instant::now() < rest_until {
             drop(s);
-            job.2.send(Answer::Unavailable("the service keeps failing".into()));
+            job.2.send(Answer::Unavailable("the service keeps failing; it gets another try in a while".into()));
             continue;
         }
         if line.is_none() {
@@ -95,6 +99,7 @@ fn work(shared: &Shared, mut command: Command, limit: Duration) {
                 Err(e) => {
                     drop(s);
                     failures += 1;
+                    rest_until = Instant::now() + 3 * limit;
                     job.2.send(Answer::Unavailable(e.to_string()));
                     continue;
                 }
@@ -107,6 +112,7 @@ fn work(shared: &Shared, mut command: Command, limit: Duration) {
         });
         let answer = answer.inspect(|_| failures = 0).unwrap_or_else(|| {
             failures += 1;
+            rest_until = Instant::now() + 3 * limit;
             line = None;
             shared.lock().kill();
             Answer::Unavailable("the service gave no answer".into())
@@ -124,7 +130,8 @@ impl Process {
         Process { shared }
     }
 
-    /// Python completion by jedi: the private copy if there is one, else the environment's.
+    /// Python completion by jedi: the private copy if there is one, else the one `python` has.
+    /// This starts while typing, so `python` must be the user's own and never the project's.
     pub fn jedi(python: PathBuf, private: Option<PathBuf>) -> Self {
         let mut c = Command::new(python);
         // Isolated, so that a project's own json.py is not mistaken for the real one.
@@ -166,13 +173,13 @@ fn ask(to: &mut impl Write, from: &mut impl BufRead, (what, at, reply): &Job) ->
     let question = json!({
         "id": reply.id,
         "method": match what { Request::Complete => "complete", Request::Definition => "definition" },
-        "path": at.path, "root": at.root, "text": at.text,
+        "path": at.path, "root": at.root, "text": at.text, "venv": at.venv,
         "line": at.cursor.line + 1,
         "column": line.get(..at.cursor.col).map_or(0, |s| s.chars().count()),
     });
     writeln!(to, "{question}").and_then(|_| to.flush()).ok()?;
     let mut s = String::new();
-    if from.read_line(&mut s).ok()? == 0 {
+    if from.take(ANSWER_MAX).read_line(&mut s).ok()? == 0 {
         return None;
     }
     let a: Value = serde_json::from_str(&s).ok()?;
@@ -194,7 +201,7 @@ fn ask(to: &mut impl Write, from: &mut impl BufRead, (what, at, reply): &Job) ->
 fn a_shell_command_can_be_a_service() {
     let (tx, rx) = std::sync::mpsc::sync_channel(4);
     let p = Process::shell(r#"sh -c 'while read -r l; do echo "{\"items\":[{\"label\":\"hello\",\"kind\":\"x\"}]}"; done'"#);
-    let at = Arc::new(Snapshot { path: None, root: "/".into(), text: "h".into(), cursor: Pos { line: 0, col: 1 } });
+    let at = Arc::new(Snapshot { path: None, root: "/".into(), venv: None, text: "h".into(), cursor: Pos { line: 0, col: 1 } });
     p.request(Request::Complete, at.clone(), Reply { id: 7, rank: 0, tx: tx.clone() });
     let Msg::Answer { id: 7, answer, .. } = rx.recv().unwrap() else { panic!() };
     assert_eq!(answer, Answer::Items(vec![Item { label: "hello".into(), kind: "x".into() }]));
@@ -207,7 +214,7 @@ fn a_shell_command_can_be_a_service() {
 fn requests(p: &Process, whats: &[Request]) -> Receiver<Msg> {
     let (tx, rx) = std::sync::mpsc::sync_channel(16);
     for (id, what) in (1..).zip(whats) {
-        let at = Arc::new(Snapshot { path: None, root: "/".into(), text: "h".into(), cursor: Pos { line: 0, col: 1 } });
+        let at = Arc::new(Snapshot { path: None, root: "/".into(), venv: None, text: "h".into(), cursor: Pos { line: 0, col: 1 } });
         p.request(*what, at, Reply { id, rank: 0, tx: tx.clone() });
         thread::sleep(Duration::from_millis(100));
     }
@@ -253,4 +260,20 @@ fn dropping_a_hung_service_leaves_nothing() {
     for p in pids {
         assert_ne!(unsafe { libc::kill(p, 0) }, 0, "{p} is alive");
     }
+}
+
+#[test]
+fn a_failing_service_gets_another_chance() {
+    let d = tempfile::tempdir().unwrap();
+    let flag = d.path().join("works");
+    let p = Process::shell_within(&format!("sh -c '[ -e {} ] && while read -r l; do echo \"{{}}\"; done'", flag.display()), Duration::from_millis(400));
+    let ask = || match requests(&p, &[Request::Complete]).recv().unwrap() {
+        Msg::Answer { answer: Answer::Unavailable(why), .. } => why,
+        _ => "works".into(),
+    };
+    for _ in 0..TRIES { assert!(ask().contains("no answer")); }
+    std::fs::write(&flag, "").unwrap();
+    assert!(ask().contains("keeps failing"));
+    thread::sleep(Duration::from_millis(1300));
+    assert_eq!(ask(), "works");
 }

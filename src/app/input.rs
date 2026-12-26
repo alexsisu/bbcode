@@ -26,6 +26,15 @@ impl App {
     }
 
     fn handle(&mut self, ev: Event) {
+        if self.too_small() && !matches!(ev, Event::Resize(..)) {
+            // Nobody can see what a key would do, except leave when nothing can be lost.
+            let exit = matches!(ev, Event::Key(k) if k.kind != KeyEventKind::Release && Cmd::from_key(k) == Some(Cmd::Exit));
+            self.quit |= exit && self.files.unsaved(&[]).is_none() && !self.session.busy();
+            return;
+        }
+        if !matches!(&ev, Event::Mouse(m) if !matches!(m.kind, MouseEventKind::Down(_))) {
+            self.touched = true;
+        }
         match ev {
             Event::Resize(w, h) => {
                 self.size = Rect::new(0, 0, w, h);
@@ -47,7 +56,7 @@ impl App {
                     None => {}
                 }
             }
-            Event::Mouse(m) if !self.too_small() => self.mouse(m),
+            Event::Mouse(m) => self.mouse(m),
             _ => {}
         }
     }

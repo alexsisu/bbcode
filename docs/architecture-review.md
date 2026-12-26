@@ -3,7 +3,10 @@
 Reviewed: commit 9b8fac9, about 7,100 lines of Rust. Two reviews were made separately, by Claude
 (Opus) and by Fable, and then compared. The program was called BIBI then; it is BBCode now.
 
-**Update, 26 December:** the whole plan is done, and all 17 faults are fixed. File and line
+**Update, 26 December:** the whole plan is done. A second, independent review (by Codex) then
+showed that four of the 17 fixes (6, 10, 15 and 16) had gaps, and found 15 more faults, the worst
+being that typing could start a project's own Python. All of those are fixed as well; the tests
+under "found by an independent review" in `src/app/tests.rs` hold them down. File and line
 references are to the reviewed commit, so they no longer match.
 
 How sure each point is: **[test]** a failing test shows it; **[code]** read in the code only.

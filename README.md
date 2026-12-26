@@ -44,7 +44,8 @@ bbcode a.py     # open a file, or start a new one
 ```
 
 The debugger (debugpy) and smart completion (jedi) are fetched from PyPI the first time you want
-them, and only after asking. They go to `~/.local/share/bbcode`; your projects are not touched.
+them, and only after asking, and are checked against known checksums. They go to
+`~/.local/share/bbcode`; your projects are not touched.
 
 ## Keys
 
@@ -67,6 +68,10 @@ F1 shows them all. On a Mac you may need fn+F-key.
   `$VIRTUAL_ENV`, then `python3` on the PATH.
 - While your program runs in the focused output pane it gets every key except the F-keys,
   Alt+menu letters and Ctrl+Q.
+- Opening and editing a folder never runs anything in it. F5, F7, F8 and F4 do: they start the
+  project's own Python.
+- In tmux, Ctrl+B is taken: use File > Open files in the menu, or press it twice. Over SSH,
+  paste text from other programs with your terminal's own paste key.
 - After a crash or a kill, unsaved work is in `<file>.recovered1` beside the original.
 - Settings are in `~/.config/bbcode/config.toml`.
 

@@ -6,10 +6,10 @@ use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeSet, HashMap},
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
-    sync::mpsc::SyncSender,
+    process::{Child, Command, Stdio},
+    sync::mpsc::{sync_channel, SyncSender, TrySendError},
     thread,
 };
 
@@ -71,7 +71,10 @@ pub enum Effect {
 pub struct Debugger {
     pub script: PathBuf,
     adapter: Child,
-    stdin: ChildStdin,
+    /// Writing can block when the adapter is not reading, so it has a thread.
+    out: SyncSender<Vec<u8>>,
+    /// The adapter does not read any more.
+    pub stuck: bool,
     seq: i64,
     asks: HashMap<i64, (u64, Ask)>,
     /// Counts stops and resumes, to ignore answers about an earlier one.
@@ -93,11 +96,14 @@ pub struct Debugger {
 
 // ---- the session ----
 
+/// Far more than any real message.
+const MESSAGE_MAX: usize = 64 << 20;
+
 fn read_message(r: &mut impl BufRead) -> Option<Value> {
     let mut len = None;
     loop {
         let mut line = String::new();
-        if r.read_line(&mut line).ok()? == 0 {
+        if r.take(4096).read_line(&mut line).ok()? == 0 {
             return None;
         }
         let line = line.trim_end();
@@ -108,7 +114,7 @@ fn read_message(r: &mut impl BufRead) -> Option<Value> {
             len = n.trim().parse::<usize>().ok();
         }
     }
-    let mut buf = vec![0; len?];
+    let mut buf = vec![0; len.filter(|n| *n <= MESSAGE_MAX)?];
     r.read_exact(&mut buf).ok()?;
     serde_json::from_slice(&buf).ok()
 }
@@ -130,7 +136,15 @@ impl Debugger {
             .stderr(Stdio::null())
             .spawn()
             .with_context(|| format!("cannot start {}", python.display()))?;
-        let stdin = adapter.stdin.take().context("no stdin")?;
+        let mut stdin = adapter.stdin.take().context("no stdin")?;
+        let (out_tx, requests) = sync_channel::<Vec<u8>>(256);
+        thread::spawn(move || {
+            while let Ok(b) = requests.recv() {
+                if stdin.write_all(&b).and_then(|_| stdin.flush()).is_err() {
+                    return; // the reader thread reports a closed adapter
+                }
+            }
+        });
         let mut out = BufReader::new(adapter.stdout.take().context("no stdout")?);
         thread::spawn(move || {
             while let Some(v) = read_message(&mut out) {
@@ -150,7 +164,7 @@ impl Debugger {
             _ => None,
         };
         let mut d = Debugger {
-            script: script.into(), adapter, stdin, seq: 0, asks: HashMap::new(), epoch: 0, breakpoints,
+            script: script.into(), adapter, out: out_tx, stuck: false, seq: 0, asks: HashMap::new(), epoch: 0, breakpoints,
             temporary, launch, configured: false, stopped: false, reason: String::new(), thread: 0,
             frames: vec![], frame: 0, vars: vec![], open: BTreeSet::new(),
         };
@@ -169,8 +183,11 @@ impl Debugger {
         self.seq += 1;
         v["seq"] = json!(self.seq);
         let body = v.to_string();
-        // A closed adapter is reported by the reader thread.
-        let _ = write!(self.stdin, "Content-Length: {}\r\n\r\n{}", body.len(), body).and_then(|_| self.stdin.flush());
+        let message = format!("Content-Length: {}\r\n\r\n{body}", body.len()).into_bytes();
+        if let Err(TrySendError::Full(_)) = self.out.try_send(message) {
+            self.stuck = true;
+            let _ = self.adapter.kill(); // which the reader thread reports
+        }
     }
 
     fn ask(&mut self, command: &str, arguments: Value, ask: Ask) {
@@ -243,7 +260,7 @@ impl Debugger {
     // ---- inspecting ----
 
     pub fn select_frame(&mut self, i: usize) {
-        if let Some(f) = self.frames.get(i) {
+        if let Some(f) = self.frames.get(i).filter(|_| self.stopped) {
             let id = f.id;
             self.frame = i;
             self.epoch += 1; // answers for the previous frame no longer count
@@ -258,7 +275,7 @@ impl Debugger {
     }
 
     pub fn toggle_var(&mut self, i: usize) {
-        let Some(v) = self.vars.get_mut(i).filter(|v| v.children > 0) else { return };
+        let Some(v) = self.vars.get_mut(i).filter(|v| v.children > 0 && self.stopped) else { return };
         let (path, children) = (v.path.clone(), v.children);
         v.open = !v.open;
         if v.open {
@@ -382,6 +399,12 @@ impl Debugger {
                     e.push(Effect::Message(format!("{}. F5 continues", self.reason)));
                 }
                 return e;
+            }
+            Ask::Stack if current => {
+                // It has stopped all the same, so Continue and Stop have to work.
+                self.stopped = true;
+                self.forget_stop();
+                return vec![Effect::Stopped];
             }
             Ask::Scopes if ok && current => {
                 let r = body["scopes"][0]["variablesReference"].clone();

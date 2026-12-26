@@ -40,7 +40,7 @@ impl Input {
     /// Returns whether the key was used.
     pub fn key(&mut self, k: KeyEvent) -> bool {
         match k.code {
-            KeyCode::Char(c) if !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+            KeyCode::Char(c) if plain(k) => {
                 self.insert(c.encode_utf8(&mut [0; 4]))
             }
             KeyCode::Backspace | KeyCode::Delete if self.fresh => *self = Input::default(),
@@ -141,6 +141,11 @@ pub fn resolve(dir: &Path, typed: &str) -> PathBuf {
     }
 }
 
+/// Without a modifier that makes it a command.
+pub fn plain(k: KeyEvent) -> bool {
+    !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
+}
+
 /// `K` tells the owner which dialog this is; the form itself does not care.
 #[derive(Debug)]
 pub struct Form<K> {
@@ -226,6 +231,7 @@ impl<K> Form<K> {
                     self.typed();
                 }
             }
+            KeyCode::Char(_) if !plain(k) => {} // Ctrl+D is not D
             KeyCode::Char(' ') if self.case_focused() => self.case = self.case.map(|c| !c),
             KeyCode::Char(' ') => return self.press(button.unwrap_or(0)),
             KeyCode::Right => self.focus = (self.focus + 1) % n,

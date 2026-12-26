@@ -31,11 +31,11 @@ pub fn editor(buf: &mut Buffer, r: Rect, app: &App) -> Option<Position> {
         let mark = if app.exec_line() == Some(n) { "►" } else if stop { "●" } else { " " };
         buf.set_string(inner.x + digits as u16, y, mark, bar.unwrap_or(t.gutter));
         let style = |byte: usize| {
-            if let Some(bar) = bar {
-                return bar;
-            }
             if selection.is_some_and(|(a, b)| a <= pos(n, byte) && pos(n, byte) < b) {
                 return t.selection;
+            }
+            if let Some(bar) = bar {
+                return bar;
             }
             match doc.colors.kind(n, byte) {
                 Kind::Plain => t.text,
