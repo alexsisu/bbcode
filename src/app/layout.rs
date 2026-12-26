@@ -90,7 +90,7 @@ impl App {
 
     /// Width of the line-number column.
     pub fn gutter(&self) -> u16 {
-        self.doc.buffer.lines().len().to_string().len().max(3) as u16 + 2
+        self.files.doc().buffer.lines().len().to_string().len().max(3) as u16 + 2
     }
 
     /// Where the text itself is drawn.

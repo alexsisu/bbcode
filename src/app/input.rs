@@ -4,8 +4,8 @@ use super::*;
 impl App {
     pub(super) fn wheel(&mut self, delta: isize) {
         let page = self.text_rect().map_or(1, |r| r.height as usize);
-        let max = self.doc.buffer.lines().len().saturating_sub(page);
-        self.doc.scroll.0 = self.doc.scroll.0.saturating_add_signed(delta).min(max);
+        let max = self.files.doc().buffer.lines().len().saturating_sub(page);
+        self.files.doc_mut().scroll.0 = self.files.doc().scroll.0.saturating_add_signed(delta).min(max);
         self.follow = false;
     }
 
@@ -41,7 +41,7 @@ impl App {
                 } else if let Some(r) = self.program() {
                     r.paste(&text);
                 } else if self.focus == Pane::Editor && self.menu.is_none() {
-                    self.doc.buffer.insert(&text);
+                    self.files.doc_mut().buffer.insert(&text);
                     self.follow = true;
                 }
             }
@@ -78,7 +78,7 @@ impl App {
         if mac_word && k.modifiers == KeyModifiers::ALT && matches!(k.code, KeyCode::Char('b' | 'f')) {
             let m = if k.code == KeyCode::Char('b') { Move::WordLeft } else { Move::WordRight };
             self.follow = true;
-            return self.doc.buffer.go(m, false);
+            return self.files.doc_mut().buffer.go(m, false);
         }
         if let KeyCode::Char(c) = k.code {
             if k.modifiers.contains(KeyModifiers::ALT) {
@@ -179,7 +179,7 @@ impl App {
 
     pub(super) fn edit_key(&mut self, k: KeyEvent) {
         let page = self.text_rect().map_or(1, |r| r.height.max(2) as isize - 1);
-        let buf = &mut self.doc.buffer;
+        let buf = &mut self.files.doc_mut().buffer;
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         let jump = k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         let mv = match k.code {
@@ -222,8 +222,8 @@ impl App {
     /// Text position under a screen cell, clamped to the text area.
     pub(super) fn pos_at(&self, x: u16, y: u16) -> Option<Pos> {
         let r = self.text_rect()?;
-        let lines = self.doc.buffer.lines();
-        let (top, left) = self.doc.scroll;
+        let lines = self.files.doc().buffer.lines();
+        let (top, left) = self.files.doc().scroll;
         // One row beyond the edge, so dragging past it scrolls.
         let row = (y.clamp(r.y.saturating_sub(1), r.bottom()) as isize) - r.y as isize;
         let line = top.saturating_add_signed(row).min(lines.len() - 1);
@@ -235,10 +235,10 @@ impl App {
         let Some(p) = self.pos_at(x, y) else { return };
         let double = self.last_click.is_some_and(|(t, q)| q == p && t.elapsed() < Duration::from_millis(400));
         if double {
-            self.doc.buffer.select_word(p);
+            self.files.doc_mut().buffer.select_word(p);
             self.last_click = None;
         } else {
-            self.doc.buffer.point(p, false);
+            self.files.doc_mut().buffer.point(p, false);
             self.last_click = Some((Instant::now(), p));
             self.selecting = true;
         }
@@ -312,7 +312,7 @@ impl App {
         }
         if drag && self.selecting {
             if let Some(p) = self.pos_at(m.column, m.row) {
-                self.doc.buffer.point(p, true);
+                self.files.doc_mut().buffer.point(p, true);
                 self.follow = true;
             }
             return;
@@ -374,9 +374,9 @@ impl App {
                     } else if pane == Pane::Editor && Self::close_button(r).contains(at) {
                         self.run(Cmd::Close);
                     } else if pane == Pane::Editor && at.y > r.y && at.y + 1 < r.bottom() {
-                        let line = self.doc.scroll.0 + (at.y - r.y - 1) as usize;
+                        let line = self.files.doc().scroll.0 + (at.y - r.y - 1) as usize;
                         if at.x > r.x && at.x <= r.x + self.gutter() {
-                            if line < self.doc.buffer.lines().len() {
+                            if line < self.files.doc().buffer.lines().len() {
                                 self.toggle_breakpoint(line);
                             }
                             return;

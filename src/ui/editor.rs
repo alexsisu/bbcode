@@ -3,7 +3,7 @@ use super::*;
 
 /// Returns where the cursor is, if it is in view.
 pub fn editor(buf: &mut Buffer, r: Rect, app: &App) -> Option<Position> {
-    let doc = &app.doc;
+    let doc = &app.files.doc();
     let t = &app.theme;
     let name: String = doc.name().chars().map(|c| if c.is_control() { '·' } else { c }).collect();
     let name = if app.stale() { format!("{name} (changed since start)") } else { name };

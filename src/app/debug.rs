@@ -23,13 +23,13 @@ impl App {
     }
 
     pub(super) fn launch_debug(&mut self, begin: Begin) {
-        let Some(path) = self.doc.path.clone() else { return };
+        let Some(path) = self.files.doc().path.clone() else { return };
         if self.debugpy.is_none() && self.installing.is_some_and(|p| std::ptr::eq(p, &DEBUGPY)) {
             self.message = Some("Still downloading the debugger...".into());
             return;
         }
         let Some(debugpy) = self.debugpy.clone() else {
-            let mut f = Form::new(FormKind::GetDebugpy(self.doc.id, begin), "Debugger", &["Download", "Cancel"]);
+            let mut f = Form::new(FormKind::GetDebugpy(self.files.doc().id, begin), "Debugger", &["Download", "Cancel"]);
             f.body = vec![
                 "Debugging needs debugpy, which is not installed yet.".into(),
                 "Download it once from PyPI? Your projects are not touched.".into(),
@@ -39,14 +39,12 @@ impl App {
         };
         self.reset_run();
         let started = find_python(&self.folder()).and_then(|py| {
-            Debugger::start(self.runs, &debugpy, &py.exe, &path, begin, self.breakpoints(), self.tx.clone())
+            Debugger::start(self.runs, &debugpy, &py.exe, &path, begin, self.files.breakpoints(), self.tx.clone())
         });
         match started {
             Ok(d) => {
                 self.debugger = Some(d);
-                for d in self.others.iter_mut().chain([&mut self.doc]) {
-                    d.started_from = d.buffer.revision();
-                }
+                self.files.mark_started();
                 self.message = Some("Starting the debugger...".into());
                 self.watches.iter_mut().for_each(|w| w.1.clear());
                 (self.side_row, self.side_scroll) = (0, 0);
@@ -56,16 +54,6 @@ impl App {
             }
             Err(e) => self.fail(e),
         }
-    }
-
-    pub(super) fn breakpoints(&self) -> Breakpoints {
-        let mut all = self.closed_breakpoints.clone();
-        for d in self.documents() {
-            if let Some(p) = &d.path {
-                all.insert(p.clone(), d.buffer.breakpoints().clone());
-            }
-        }
-        all
     }
 
     /// Resume a paused program, or begin debugging if nothing is running.
@@ -80,12 +68,12 @@ impl App {
     }
 
     pub(super) fn run_to_cursor(&mut self) {
-        let line = self.doc.buffer.cursor.line;
-        let code = self.doc.buffer.lines()[line].trim();
+        let line = self.files.doc().buffer.cursor.line;
+        let code = self.files.doc().buffer.lines()[line].trim();
         if code.is_empty() || code.starts_with('#') {
             self.message = Some("No code on this line".into());
         } else if self.paused() {
-            if let (Some(d), Some(p)) = (&mut self.debugger, &self.doc.path) {
+            if let (Some(d), Some(p)) = (&mut self.debugger, &self.files.doc().path) {
                 d.run_to(p, line);
                 self.settle = Some(Instant::now() + Duration::from_millis(300));
             }
@@ -95,10 +83,10 @@ impl App {
     }
 
     pub(super) fn toggle_breakpoint(&mut self, line: usize) {
-        if !self.doc.buffer.toggle_breakpoint(line) {
+        if !self.files.doc_mut().buffer.toggle_breakpoint(line) {
             self.message = Some("No code on this line".into());
-        } else if let (Some(d), Some(p)) = (&mut self.debugger, &self.doc.path) {
-            d.set_breakpoints(p, self.doc.buffer.breakpoints().clone());
+        } else if let (Some(d), Some(p)) = (&mut self.debugger, &self.files.doc().path) {
+            d.set_breakpoints(p, self.files.doc().buffer.breakpoints().clone());
         }
     }
 
@@ -122,12 +110,12 @@ impl App {
     /// The line execution is at, if this file is where it stopped.
     pub fn exec_line(&self) -> Option<usize> {
         let (path, at) = self.debugger.as_ref()?.place()?;
-        (self.doc.path.as_deref() == Some(path)).then_some(at.line)
+        (self.files.doc().path.as_deref() == Some(path)).then_some(at.line)
     }
 
     /// The program being debugged is not the text on screen any more.
     pub fn stale(&self) -> bool {
-        self.debugger.is_some() && self.doc.buffer.revision() != self.doc.started_from
+        self.debugger.is_some() && self.files.doc().buffer.revision() != self.files.doc().started_from
     }
 
     pub(super) fn effect(&mut self, e: Effect) {
@@ -182,13 +170,13 @@ impl App {
         };
         if self.overlay() {
             self.message = Some(format!("Stopped in {}, line {}", file_name(&path), at.line + 1));
-            self.later = Some(Later { doc: self.doc.id, to: None });
+            self.later = Some(Later { doc: self.files.doc().id, to: None });
             return;
         }
         if !self.open_path(&path) {
             return;
         }
-        self.doc.buffer.goto_line(at.line + 1);
+        self.files.doc_mut().buffer.goto_line(at.line + 1);
         self.focus = Pane::Editor;
         self.follow = true;
     }
@@ -198,9 +186,9 @@ impl App {
         self.later = None;
         let Some(d) = self.debugger.take() else { return };
         // Stepping may have led to another file; come back to the one being worked on.
-        if self.doc.path.as_ref() != Some(&d.script) {
+        if self.files.doc().path.as_ref() != Some(&d.script) {
             if self.overlay() {
-                self.later = Some(Later { doc: self.doc.id, to: Some(d.script.clone()) });
+                self.later = Some(Later { doc: self.files.doc().id, to: Some(d.script.clone()) });
             } else {
                 self.return_to(&d.script);
             }
@@ -218,7 +206,7 @@ impl App {
         if self.overlay() {
             return;
         }
-        match self.later.take().filter(|l| l.doc == self.doc.id) {
+        match self.later.take().filter(|l| l.doc == self.files.doc().id) {
             Some(Later { to: Some(script), .. }) => self.return_to(&script),
             Some(Later { to: None, .. }) if self.paused() => self.show_frame(),
             _ => {}

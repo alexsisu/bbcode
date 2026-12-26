@@ -3,7 +3,7 @@ use super::*;
 
 impl App {
     pub(super) fn search_form(&mut self, cmd: Cmd) {
-        let selected = self.doc.buffer.selected_text().filter(|s| !s.contains('\n'));
+        let selected = self.files.doc().buffer.selected_text().filter(|s| !s.contains('\n'));
         let needle = Input::new(selected.unwrap_or(self.search.0.clone()));
         let mut f = if cmd == Cmd::Find {
             Form::new(FormKind::Find, "Find", &["Find", "Cancel"])
@@ -30,7 +30,7 @@ impl App {
     }
 
     pub(super) fn find_next(&mut self) -> bool {
-        let hit = self.doc.buffer.find(&self.search.0, self.search.2);
+        let hit = self.files.doc_mut().buffer.find(&self.search.0, self.search.2);
         self.found(hit)
     }
 }

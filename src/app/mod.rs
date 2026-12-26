@@ -22,12 +22,13 @@ use crate::{
     project::{Search, Tree},
     form::{resolve, Files, Input, Outcome},
     run::{
-        debugger::{Begin, Breakpoints, Debugger, Effect, Resume},
+        debugger::{Begin, Debugger, Effect, Resume},
         runner::{find_python, pythons_on_path, ErrorAt, Runner},
     },
     services::{process::Process, words::Words, Answer, Item, Reply, Request, Service, Snapshot},
     settings::Settings,
     ui::theme::{Theme, ThemeName},
+    workspace::Workspace,
     Msg,
 };
 use anyhow::Result;
@@ -63,10 +64,7 @@ pub struct App {
     pub menu: Option<(usize, usize)>,
     pub form: Option<Form>,
     pub message: Option<String>,
-    /// The file in the editor.
-    pub doc: Document,
-    /// Other open files, most recently used first.
-    others: Vec<Document>,
+    pub files: Workspace,
     pub picker: Option<Picker<Pick>>,
     pub tree: Tree,
     pub show_navigator: bool,
@@ -89,8 +87,6 @@ pub struct App {
     /// When to decide that a resumed program is not about to stop again.
     settle: Option<Instant>,
     later: Option<Later>,
-    /// Breakpoints of files that have been closed.
-    closed_breakpoints: Breakpoints,
     /// Expression and last value.
     pub watches: Vec<(String, String)>,
     pub side_row: usize,
@@ -119,11 +115,11 @@ impl App {
         };
         Ok(App {
             size, theme: Theme::new(settings.theme, truecolor), settings, focus: Pane::Editor, zoomed: false, show_watches: true, menu: None, form: None,
-            message: None, doc, others: vec![], picker: None,
+            message: None, files: Workspace::new(doc), picker: None,
             tree: Tree::new(root), show_navigator: false, search_files: None, searches: 0, highlight: Highlighter::new()?, clipboard,
             debugger: None, debugpy: DEBUGPY.installed(), installing: None, services: vec![], requests: 0, lookup: None,
             completion: None, after_install: None,
-            settle: None, later: None, closed_breakpoints: Breakpoints::new(), watches: vec![], side_row: 0, side_scroll: 0,
+            settle: None, later: None, watches: vec![], side_row: 0, side_scroll: 0,
             runner: None, error: None, error_mark: None, runs: 0, tx,
             search: Default::default(), follow: true, last_click: None, selecting: false, quit: false,
         })
@@ -153,8 +149,9 @@ impl App {
         }
         let Some(r) = self.text_rect() else { return };
         let (h, w) = (r.height as usize, r.width as usize);
-        let buf = &self.doc.buffer;
-        let (top, left) = &mut self.doc.scroll;
+        let doc = self.files.doc_mut();
+        let buf = &doc.buffer;
+        let (top, left) = &mut doc.scroll;
         if self.follow {
             let c = buf.cursor;
             let col = col_of(&buf.lines()[c.line], c.col);
@@ -168,7 +165,7 @@ impl App {
         }
         let last = buf.lines().len();
         *top = (*top).min(last - 1);
-        self.highlight.update(&mut self.doc.colors, buf, *top..(*top + h).min(last));
+        self.highlight.update(&mut doc.colors, buf, *top..(*top + h).min(last));
     }
 
     pub fn run(&mut self, cmd: Cmd) {
@@ -179,7 +176,7 @@ impl App {
             self.focus = Pane::Editor;
             self.follow = true;
         }
-        let buf = &mut self.doc.buffer;
+        let buf = &mut self.files.doc_mut().buffer;
         match cmd {
             Cmd::Exit => self.guard(Then::Exit(vec![])),
             Cmd::New => self.proceed(Then::New),
@@ -208,7 +205,7 @@ impl App {
                     self.show_navigator = true;
                     self.focus = Pane::Navigator;
                     self.tree.refresh();
-                    if let Some(p) = &self.doc.path {
+                    if let Some(p) = &self.files.doc().path {
                         self.tree.reveal(p);
                     }
                 }
@@ -273,13 +270,11 @@ impl App {
             },
             Cmd::ToggleBreakpoint => {
                 self.focus = Pane::Editor;
-                self.toggle_breakpoint(self.doc.buffer.cursor.line);
+                self.toggle_breakpoint(self.files.doc().buffer.cursor.line);
             }
             Cmd::ClearBreakpoints => {
-                let had = self.breakpoints();
-                self.closed_breakpoints.clear();
-                self.doc.buffer.set_breakpoints(Default::default());
-                self.others.iter_mut().for_each(|d| d.buffer.set_breakpoints(Default::default()));
+                let had = self.files.breakpoints();
+                self.files.clear_breakpoints();
                 if let Some(d) = &mut self.debugger {
                     had.keys().for_each(|p| d.set_breakpoints(p, Default::default()));
                 }
@@ -354,7 +349,7 @@ impl App {
                     Ok(dir) => {
                         self.debugpy = Some(dir);
                         // Carry on only if the user is still where they asked for it.
-                        match after.filter(|(id, _)| *id == self.doc.id && !self.overlay() && !self.busy()) {
+                        match after.filter(|(id, _)| *id == self.files.doc().id && !self.overlay() && !self.busy()) {
                             Some((_, b)) => self.begin(Then::Debug(b)),
                             None => self.message = Some("The debugger is ready".into()),
                         }

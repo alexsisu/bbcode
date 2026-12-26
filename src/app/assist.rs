@@ -70,10 +70,10 @@ impl App {
     fn ask(&mut self, what: Request) -> u64 {
         self.requests += 1;
         let at = Arc::new(Snapshot {
-            path: self.doc.path.clone(),
+            path: self.files.doc().path.clone(),
             root: self.tree.root.clone(),
-            text: self.doc.buffer.text(),
-            cursor: self.doc.buffer.cursor,
+            text: self.files.doc().buffer.text(),
+            cursor: self.files.doc().buffer.cursor,
         });
         for (rank, s) in self.services.iter().enumerate() {
             s.request(what, at.clone(), Reply { id: self.requests, rank, tx: self.tx.clone() });
@@ -83,8 +83,8 @@ impl App {
 
     /// Offer completions. When not `asked` for, only where it is likely to help.
     pub(super) fn complete(&mut self, asked: bool) {
-        let c = self.doc.buffer.cursor;
-        let head = &self.doc.buffer.lines()[c.line][..c.col];
+        let c = self.files.doc().buffer.cursor;
+        let head = &self.files.doc().buffer.lines()[c.line][..c.col];
         let start = head.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_').len();
         let prefix = head[start..].to_string();
         let before = head[..start].strip_suffix('.');
@@ -93,7 +93,7 @@ impl App {
             !w.is_empty() && w.chars().all(|c| c.is_ascii_digit())
         });
         let start = pos(c.line, start);
-        if let Some(p) = self.completion.as_mut().filter(|p| p.doc == self.doc.id && p.start == start && prefix.starts_with(&p.prefix)) {
+        if let Some(p) = self.completion.as_mut().filter(|p| p.doc == self.files.doc().id && p.start == start && prefix.starts_with(&p.prefix)) {
             p.prefix = prefix;
             return p.filter();
         }
@@ -106,15 +106,15 @@ impl App {
                 return;
             }
             self.prepare(); // colours of what was just typed
-            let line = &self.doc.buffer.lines()[c.line][..c.col];
-            let prose = matches!(self.doc.colors.kind(c.line, c.col.saturating_sub(1)), Kind::Comment | Kind::String);
+            let line = &self.files.doc().buffer.lines()[c.line][..c.col];
+            let prose = matches!(self.files.doc().colors.kind(c.line, c.col.saturating_sub(1)), Kind::Comment | Kind::String);
             if prose || in_quotes(line) {
                 return;
             }
         }
         let id = self.ask(Request::Complete);
         self.completion =
-            Some(Completion { id, doc: self.doc.id, start, prefix, items: vec![], shown: vec![], selected: 0, moved: false });
+            Some(Completion { id, doc: self.files.doc().id, start, prefix, items: vec![], shown: vec![], selected: 0, moved: false });
     }
 
     pub(super) fn definition(&mut self) {
@@ -125,7 +125,7 @@ impl App {
 
     /// Changes when the user edits, moves the cursor or goes to another file.
     fn whereabouts(&self) -> (u64, u64, Pos) {
-        (self.doc.id, self.doc.buffer.revision(), self.doc.buffer.cursor)
+        (self.files.doc().id, self.files.doc().buffer.revision(), self.files.doc().buffer.cursor)
     }
 
     pub(super) fn answer(&mut self, id: u64, rank: usize, answer: Answer) {
@@ -152,13 +152,12 @@ impl App {
         let moved = l.from != here;
         if let Answer::Place(Some((path, line))) = answer {
             self.lookup = None; // the first place wins
-            let path = self.doc.path.clone().filter(|p| same_file(p, &path)).unwrap_or(path);
             if moved || self.overlay() {
                 self.message = Some(format!("Defined in {}, line {line}", file_name(&path)));
             } else if self.open_path(&path) {
                 self.message = None;
-                self.doc.buffer.goto_line(line);
-                self.doc.buffer.go(Move::Home, false); // to the code
+                self.files.doc_mut().buffer.goto_line(line);
+                self.files.doc_mut().buffer.go(Move::Home, false); // to the code
                 self.follow = true;
             }
             return;
@@ -184,9 +183,9 @@ impl App {
     /// The popup, if it still belongs to the word at the cursor. Debugger stops and
     /// other events can move the cursor or change the file under it.
     fn live(&self) -> Option<&Completion> {
-        let p = self.completion.as_ref().filter(|p| p.doc == self.doc.id && !p.shown.is_empty())?;
-        let c = self.doc.buffer.cursor;
-        let typed = self.doc.buffer.lines()[c.line].get(p.start.col..c.col);
+        let p = self.completion.as_ref().filter(|p| p.doc == self.files.doc().id && !p.shown.is_empty())?;
+        let c = self.files.doc().buffer.cursor;
+        let typed = self.files.doc().buffer.lines()[c.line].get(p.start.col..c.col);
         (c.line == p.start.line && typed == Some(p.prefix.as_str())).then_some(p)
     }
 
@@ -236,8 +235,8 @@ impl App {
         }
         let Some(p) = self.completion.take() else { return };
         let Some(&i) = p.shown.get(row.unwrap_or(p.selected)) else { return };
-        let end = self.doc.buffer.cursor;
-        self.doc.buffer.replace(p.start, end, &p.items[i].1.label);
+        let end = self.files.doc().buffer.cursor;
+        self.files.doc_mut().buffer.replace(p.start, end, &p.items[i].1.label);
         self.follow = true;
     }
 
@@ -245,9 +244,9 @@ impl App {
     pub fn popup_rect(&self) -> Option<Rect> {
         let p = self.live()?;
         let text = self.text_rect()?;
-        let (top, left) = self.doc.scroll;
+        let (top, left) = self.files.doc().scroll;
         let y = text.y + u16::try_from(p.start.line.checked_sub(top)?).ok()?;
-        let col = col_of(&self.doc.buffer.lines()[p.start.line], p.start.col);
+        let col = col_of(&self.files.doc().buffer.lines()[p.start.line], p.start.col);
         let w = p.rows().take(60).map(|i| i.label.chars().count() + i.kind.len()).max().unwrap_or(0).min(46) as u16 + 5;
         let h = (p.shown.len() as u16).min(POPUP_ROWS) + 2;
         let x = (text.x + col.saturating_sub(left) as u16).saturating_sub(2).min(self.size.width.saturating_sub(w));
@@ -255,10 +254,6 @@ impl App {
         let r = if below >= h { Rect::new(x, y + 1, w, h) } else { Rect::new(x, y.saturating_sub(h).max(1), w, h.min(y - 1)) };
         Some(r.intersection(self.size)).filter(|r| r.height > 2)
     }
-}
-
-fn same_file(a: &Path, b: &Path) -> bool {
-    a == b || a.canonicalize().ok().zip(b.canonicalize().ok()).is_some_and(|(a, b)| a == b)
 }
 
 /// Whether a line ends inside a string or comment. The syntax tree cannot tell while the

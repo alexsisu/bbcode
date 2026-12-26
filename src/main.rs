@@ -10,6 +10,7 @@ mod run;
 mod services;
 mod settings;
 mod ui;
+mod workspace;
 
 use anyhow::{bail, Result};
 use app::App;
@@ -153,7 +154,7 @@ fn main() -> Result<()> {
     drop(guard);
     // `quit` means the user decided about unsaved work; anything else must not lose it.
     if !app.quit {
-        for doc in app.documents().filter(|d| d.buffer.modified()) {
+        for doc in app.files.iter().filter(|d| d.buffer.modified()) {
             let _ = match doc.write_recovery() {
                 Ok(p) => writeln!(stderr(), "bbcode: unsaved changes were written to {}", p.display()),
                 Err(e) => writeln!(stderr(), "bbcode: could not rescue {}: {e:#}", doc.name()),
@@ -174,7 +175,7 @@ fn run(app: &mut App, tx: SyncSender<Msg>, rx: Receiver<Msg>) -> Result<()> {
         app.prepare();
         term.draw(|f| ui::draw(f, app))?;
         #[cfg(debug_assertions)]
-        if std::env::var_os("BBCODE_TEST_PANIC").is_some() && app.doc.buffer.modified() {
+        if std::env::var_os("BBCODE_TEST_PANIC").is_some() && app.files.doc().buffer.modified() {
             panic!("test panic");
         }
         if !step(app, &rx)? {

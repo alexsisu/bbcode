@@ -11,7 +11,7 @@ impl App {
             return self.step(Resume::Continue, Begin::Run);
         }
         // Like Turbo Pascal, a plain run stops at breakpoints if there are any.
-        let any = self.breakpoints().values().any(|b| !b.is_empty());
+        let any = self.files.breakpoints().values().any(|b| !b.is_empty());
         self.begin(if any { Then::Debug(Begin::Run) } else { Then::Run });
     }
 
@@ -22,13 +22,13 @@ impl App {
             return;
         }
         // Python reads the file, so the file has to be what is on screen.
-        let on_disk = self.doc.path.as_deref().is_some_and(Path::is_file);
-        if self.doc.buffer.modified() || !on_disk {
+        let on_disk = self.files.doc().path.as_deref().is_some_and(Path::is_file);
+        if self.files.doc().buffer.modified() || !on_disk {
             return self.save(Some(then));
         }
         self.reload_if_changed();
-        if !self.save_others() {
-            return;
+        if let Err(e) = self.files.save_others() {
+            return self.fail(e);
         }
         self.proceed(then);
     }
@@ -48,7 +48,7 @@ impl App {
     }
 
     pub(super) fn launch(&mut self) {
-        let Some(path) = self.doc.path.clone() else { return };
+        let Some(path) = self.files.doc().path.clone() else { return };
         self.reset_run();
         if self.zoomed {
             self.focus = Pane::Output;
@@ -85,8 +85,8 @@ impl App {
         // Keys typed for the program must not land in the source, so the focus stays put.
         let back = if self.focus == Pane::Output { ". Esc returns to the editor" } else { "" };
         self.message = Some(match (&self.error, signal) {
-            (Some(e), _) if self.doc.path.as_ref() == Some(&e.path) => {
-                if self.focus == Pane::Output && !self.doc.buffer.modified() {
+            (Some(e), _) if self.files.doc().path.as_ref() == Some(&e.path) => {
+                if self.focus == Pane::Output && !self.files.doc().buffer.modified() {
                     let (line, text) = (e.line, e.text.clone());
                     self.mark_error(line);
                     format!("Line {line}: {text}{back}")
@@ -101,14 +101,14 @@ impl App {
     }
 
     pub(super) fn mark_error(&mut self, line: usize) {
-        self.doc.buffer.goto_line(line);
-        self.error_mark = Some((self.doc.buffer.cursor.line, self.doc.buffer.revision()));
+        self.files.doc_mut().buffer.goto_line(line);
+        self.error_mark = Some((self.files.doc().buffer.cursor.line, self.files.doc().buffer.revision()));
         self.follow = true;
     }
 
     /// Line to draw in red, if the text has not changed since it was marked.
     pub fn error_line(&self) -> Option<usize> {
-        self.error_mark.filter(|(_, rev)| *rev == self.doc.buffer.revision()).map(|(l, _)| l)
+        self.error_mark.filter(|(_, rev)| *rev == self.files.doc().buffer.revision()).map(|(l, _)| l)
     }
 
     /// Show a line of a file, opening it if needed.

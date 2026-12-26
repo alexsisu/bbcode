@@ -33,7 +33,7 @@ const CMDS: &[Option<Cmd>] = &[None, Some(Cmd::Keys), Some(Cmd::Open), Some(Cmd:
 
 fn draws_every_state(w: u16, h: u16) {
     let mut a = app(w, h);
-    a.doc.buffer.insert("日本\tx = 'é'\n\n# hi");
+    a.files.doc_mut().buffer.insert("日本\tx = 'é'\n\n# hi");
     for menu in std::iter::once(None).chain((0..MENUS.len()).map(|m| Some((m, 0)))) {
         for cmd in CMDS {
             for focus in [Pane::Editor, Pane::Output, Pane::Watches, Pane::Navigator] {
@@ -144,9 +144,9 @@ fn write_save_reopen() {
     typed(&mut a, p.to_str().unwrap());
     key(&mut a, KeyCode::Enter);
     assert_eq!(std::fs::read_to_string(&p).unwrap(), "if x:\n    y = 1");
-    assert!(!a.doc.buffer.modified() && a.message.as_deref() == Some("Saved new.py"));
+    assert!(!a.files.doc().buffer.modified() && a.message.as_deref() == Some("Saved new.py"));
     ctrl(&mut a, 'n');
-    assert_eq!(a.doc.buffer.text(), "");
+    assert_eq!(a.files.doc().buffer.text(), "");
     a.run(Cmd::SaveAs); // onto an existing file: asks, and Enter means Cancel
     typed(&mut a, p.to_str().unwrap());
     key(&mut a, KeyCode::Enter);
@@ -171,11 +171,11 @@ fn open_dialog_browses_and_filters() {
     typed(&mut a, "su");
     key(&mut a, KeyCode::Enter);
     key(&mut a, KeyCode::Enter); // first file in sub/
-    assert_eq!(a.doc.buffer.text(), "sub/deep.py");
+    assert_eq!(a.files.doc().buffer.text(), "sub/deep.py");
     a.run(Cmd::Open);
     typed(&mut a, "ep.py"); // a full .py name is meant literally, not as a filter
     key(&mut a, KeyCode::Enter);
-    assert_eq!((a.doc.name().as_str(), a.doc.buffer.text().as_str()), ("ep.py", ""));
+    assert_eq!((a.files.doc().name().as_str(), a.files.doc().buffer.text().as_str()), ("ep.py", ""));
 }
 
 #[test]
@@ -206,7 +206,7 @@ fn failed_save_does_not_exit() {
     key(&mut a, KeyCode::Enter);
     typed(&mut a, "/no/such/folder/a.py");
     key(&mut a, KeyCode::Enter);
-    assert!(!a.quit && a.doc.buffer.modified() && a.doc.path.is_none());
+    assert!(!a.quit && a.files.doc().buffer.modified() && a.files.doc().path.is_none());
     assert!(a.message.unwrap().starts_with("Error"));
 }
 
@@ -214,21 +214,21 @@ fn failed_save_does_not_exit() {
 fn clipboard_find_and_replace() {
     let mut a = app(80, 24);
     a.event(Event::Paste("one two\rone".into()));
-    assert_eq!(a.doc.buffer.text(), "one two\none");
+    assert_eq!(a.files.doc().buffer.text(), "one two\none");
     ctrl(&mut a, 'a');
     ctrl(&mut a, 'c');
     key(&mut a, KeyCode::End);
     ctrl(&mut a, 'v');
-    assert_eq!(a.doc.buffer.text(), "one two\noneone two\none");
+    assert_eq!(a.files.doc().buffer.text(), "one two\noneone two\none");
     ctrl(&mut a, 'k');
     typed(&mut a, "ONE");
     key(&mut a, KeyCode::Tab);
     typed(&mut a, "1");
     for _ in 0..2 { key(&mut a, KeyCode::Enter); } // select the first, replace it
-    assert_eq!(a.doc.buffer.text(), "1 two\noneone two\none");
+    assert_eq!(a.files.doc().buffer.text(), "1 two\noneone two\none");
     for _ in 0..3 { key(&mut a, KeyCode::Tab); }
     key(&mut a, KeyCode::Enter); // All
-    assert_eq!(a.doc.buffer.text(), "1 two\n11 two\n1");
+    assert_eq!(a.files.doc().buffer.text(), "1 two\n11 two\n1");
     assert_eq!(a.message.as_deref(), Some("Replaced 3"));
 }
 
@@ -239,32 +239,32 @@ fn edit_keys_need_editor_focus() {
     key(&mut a, KeyCode::F(6));
     ctrl(&mut a, 'z');
     typed(&mut a, "zzz");
-    assert_eq!(a.doc.buffer.text(), "abc");
+    assert_eq!(a.files.doc().buffer.text(), "abc");
 }
 
 #[test]
 fn mouse_places_cursor_and_selects() {
     let mut a = app(80, 24);
-    a.doc.buffer.insert("hello world\nsecond");
+    a.files.doc_mut().buffer.insert("hello world\nsecond");
     screen(&mut a);
     let r = a.text_rect().unwrap();
     mouse(&mut a, DOWN, r.x + 6, r.y);
     mouse(&mut a, MouseEventKind::Drag(MouseButton::Left), r.x + 3, r.y + 1);
     mouse(&mut a, UP, r.x + 3, r.y + 1);
-    assert_eq!(a.doc.buffer.selected_text().unwrap(), "world\nsec");
+    assert_eq!(a.files.doc().buffer.selected_text().unwrap(), "world\nsec");
     for _ in 0..2 {
         mouse(&mut a, DOWN, r.x + 7, r.y);
         mouse(&mut a, UP, r.x + 7, r.y);
     }
-    assert_eq!(a.doc.buffer.selected_text().unwrap(), "world");
+    assert_eq!(a.files.doc().buffer.selected_text().unwrap(), "world");
 }
 
 #[test]
 fn view_follows_cursor_but_not_wheel() {
     let mut a = app(80, 24);
-    a.doc.buffer.insert(&(1..=100).map(|i| format!("line{i}")).collect::<Vec<_>>().join("\n"));
+    a.files.doc_mut().buffer.insert(&(1..=100).map(|i| format!("line{i}")).collect::<Vec<_>>().join("\n"));
     assert!(screen(&mut a).contains("line100"));
-    a.doc.buffer.jump(pos(0, 0));
+    a.files.doc_mut().buffer.jump(pos(0, 0));
     assert!(screen(&mut a).contains("line1 "));
     for _ in 0..50 { mouse(&mut a, MouseEventKind::ScrollDown, 10, 5); }
     let s = screen(&mut a);
@@ -327,7 +327,7 @@ fn runs_with_input_and_keeps_output_when_resized() {
     typed(&mut r.a, "Zoé\n");
     assert!(r.ends().contains("row 29 Zoé"));
     assert!(r.a.message.as_ref().unwrap().contains("exit code 0"));
-    assert_eq!(r.a.doc.buffer.lines()[0], "n = input('name? ')", "typing went to the program");
+    assert_eq!(r.a.files.doc().buffer.lines()[0], "n = input('name? ')", "typing went to the program");
     r.a.run(Cmd::UserScreen);
     assert!(screen(&mut r.a).contains("row 12 Zoé"), "zooming shows more");
     r.a.run(Cmd::UserScreen);
@@ -348,7 +348,7 @@ fn saves_before_running() {
     typed(&mut r.a, "print('zero')\n");
     key(&mut r.a, KeyCode::F(5));
     r.shows("zero");
-    assert!(!r.a.doc.buffer.modified());
+    assert!(!r.a.files.doc().buffer.modified());
     r.ends();
 }
 
@@ -360,7 +360,7 @@ fn crash_marks_the_line() {
     std::fs::write(r.dir.path().join("helper.py"), "x = 1\n").unwrap();
     key(&mut r.a, KeyCode::F(5));
     r.ends();
-    assert_eq!((r.a.error_line(), r.a.doc.buffer.cursor.line), (Some(3), 3));
+    assert_eq!((r.a.error_line(), r.a.files.doc().buffer.cursor.line), (Some(3), 3));
     assert!(r.a.message.as_ref().unwrap().starts_with("Line 4: KeyError: 'missing'"));
     key(&mut r.a, KeyCode::Esc);
     typed(&mut r.a, " ");
@@ -378,7 +378,7 @@ fn error_in_another_file_opens_it() {
     r.ends();
     assert!(r.a.message.as_ref().unwrap().starts_with("bad.py line 2: SyntaxError"), "{:?}", r.a.message);
     ctrl(&mut r.a, 'e');
-    assert_eq!((r.a.doc.name().as_str(), r.a.doc.buffer.cursor.line), ("bad.py", 1));
+    assert_eq!((r.a.files.doc().name().as_str(), r.a.files.doc().buffer.cursor.line), ("bad.py", 1));
 }
 
 #[test]
@@ -417,10 +417,10 @@ fn clicking_a_traceback_line_goes_there() {
     let mut r = Run::new("\n\nraise ValueError('x')\n");
     r.ends();
     let s = screen(&mut r.a);
-    r.a.doc.buffer.goto_line(1);
+    r.a.files.doc_mut().buffer.goto_line(1);
     let y = s.lines().position(|l| l.contains("File \"")).unwrap() as u16;
     mouse(&mut r.a, DOWN, 5, y);
-    assert_eq!((r.a.focus, r.a.doc.buffer.cursor.line), (Pane::Editor, 2));
+    assert_eq!((r.a.focus, r.a.files.doc().buffer.cursor.line), (Pane::Editor, 2));
 }
 
 // ---- debugging with the real debugpy ----
@@ -447,7 +447,7 @@ impl Run {
         self.until(&format!("pause at {line}"), |a, _| {
             a.paused() && a.exec_line() == Some(line - 1) && !a.debugger.as_ref().unwrap().frames.is_empty()
         });
-        assert_eq!((self.a.focus, self.a.doc.buffer.cursor.line), (Pane::Editor, line - 1));
+        assert_eq!((self.a.focus, self.a.files.doc().buffer.cursor.line), (Pane::Editor, line - 1));
     }
     fn side_shows(&mut self, text: &str) {
         let end = Instant::now() + Duration::from_secs(10);
@@ -504,7 +504,7 @@ fn debug_step_watch_and_input() {
 #[test]
 fn debug_breakpoints_and_run_to_cursor() {
     let Some(mut r) = debug("for i in range(3):\n    y = i * 2\n    print(y)\nprint('end')\n") else { return };
-    r.a.doc.buffer.goto_line(2);
+    r.a.files.doc_mut().buffer.goto_line(2);
     key(&mut r.a, KeyCode::F(9));
     key(&mut r.a, KeyCode::F(5)); // a plain run stops at breakpoints
     r.paused_at(2);
@@ -513,8 +513,8 @@ fn debug_breakpoints_and_run_to_cursor() {
     r.side_shows("i = 1");
     r.paused_at(2);
     key(&mut r.a, KeyCode::F(9)); // off again, while debugging
-    assert!(r.a.doc.buffer.breakpoints().is_empty());
-    r.a.doc.buffer.goto_line(4);
+    assert!(r.a.files.doc().buffer.breakpoints().is_empty());
+    r.a.files.doc_mut().buffer.goto_line(4);
     key(&mut r.a, KeyCode::F(4));
     r.paused_at(4);
     typed(&mut r.a, "#");
@@ -528,17 +528,17 @@ fn debug_breakpoints_and_run_to_cursor() {
 fn debug_other_file_and_exception() {
     let Some(mut r) = debug("import helper\nhelper.go(0)\n") else { return };
     std::fs::write(r.dir.path().join("helper.py"), "def go(n):\n    return 1 / n\n").unwrap();
-    r.a.doc.buffer.goto_line(2);
+    r.a.files.doc_mut().buffer.goto_line(2);
     key(&mut r.a, KeyCode::F(4));
     r.paused_at(2);
     key(&mut r.a, KeyCode::F(7));
-    r.until("helper.py", |a, _| a.doc.name() == "helper.py" && a.paused());
+    r.until("helper.py", |a, _| a.files.doc().name() == "helper.py" && a.paused());
     r.paused_at(2);
     key(&mut r.a, KeyCode::F(5));
     r.until("exception", |a, _| a.message.as_ref().is_some_and(|m| m.contains("ZeroDivisionError: division by zero. F5")));
     key(&mut r.a, KeyCode::F(5));
     r.ends();
-    assert_eq!(r.a.doc.name(), "prog.py", "back to the script");
+    assert_eq!(r.a.files.doc().name(), "prog.py", "back to the script");
     assert!(r.a.message.as_ref().unwrap().starts_with("helper.py line 2: ZeroDivisionError"), "{:?}", r.a.message);
 }
 
@@ -552,7 +552,7 @@ fn debug_pause_exit_code_and_stop_kills() {
     assert!(r.a.message.as_ref().unwrap().contains("exit code 4"), "{:?}", r.a.message);
 
     let Some(mut r) = debug("import os, time\nprint('pid', os.getpid(), flush=True)\nn = 0\nwhile True:\n    n += 1\n    time.sleep(0.01)\n") else { return };
-    r.a.doc.buffer.toggle_breakpoint(2);
+    r.a.files.doc_mut().buffer.toggle_breakpoint(2);
     key(&mut r.a, KeyCode::F(5));
     r.paused_at(3);
     let out = r.shows("pid ");
@@ -582,7 +582,7 @@ fn gutter_click_sets_breakpoint() {
     screen(&mut r.a);
     let t = r.a.text_rect().unwrap();
     mouse(&mut r.a, DOWN, t.x - 3, t.y + 1);
-    assert!(r.a.doc.buffer.breakpoints().contains(&1));
+    assert!(r.a.files.doc().buffer.breakpoints().contains(&1));
     assert!(screen(&mut r.a).contains("2● y = 2"));
 }
 
@@ -619,26 +619,26 @@ fn several_files_keep_their_own_state() {
     let b = r.dir.path().join("b.py");
     std::fs::write(&b, "two = 2\n").unwrap();
     typed(&mut r.a, "x");
-    r.a.doc.buffer.toggle_breakpoint(0);
+    r.a.files.doc_mut().buffer.toggle_breakpoint(0);
     assert!(r.a.open_path(&b));
     typed(&mut r.a, "y");
     ctrl(&mut r.a, 'b');
     assert!(screen(&mut r.a).contains("*prog.py"));
     key(&mut r.a, KeyCode::Enter);
-    assert_eq!((r.a.doc.buffer.text().as_str(), r.a.doc.buffer.breakpoints().len()), ("xone = 1\n", 1));
+    assert_eq!((r.a.files.doc().buffer.text().as_str(), r.a.files.doc().buffer.breakpoints().len()), ("xone = 1\n", 1));
     ctrl(&mut r.a, 'z');
-    assert!(!r.a.doc.buffer.modified(), "undo survives switching");
+    assert!(!r.a.files.doc().buffer.modified(), "undo survives switching");
     typed(&mut r.a, "z");
 
     ctrl(&mut r.a, 'q'); // asks about both; cancelling the second keeps the first
     key(&mut r.a, KeyCode::Char('d'));
     key(&mut r.a, KeyCode::Tab);
-    assert!(!r.a.quit && r.a.doc.name() == "b.py" && title(&r.a) == "Unsaved changes");
+    assert!(!r.a.quit && r.a.files.doc().name() == "b.py" && title(&r.a) == "Unsaved changes");
     key(&mut r.a, KeyCode::Esc);
-    assert_eq!(r.a.documents().filter(|d| d.buffer.modified()).count(), 2);
+    assert_eq!(r.a.files.iter().filter(|d| d.buffer.modified()).count(), 2);
     r.a.run(Cmd::Close);
     key(&mut r.a, KeyCode::Enter); // save b.py, then close it
-    assert_eq!((r.a.doc.name().as_str(), std::fs::read_to_string(&b).unwrap().as_str()), ("prog.py", "ytwo = 2\n"));
+    assert_eq!((r.a.files.doc().name().as_str(), std::fs::read_to_string(&b).unwrap().as_str()), ("prog.py", "ytwo = 2\n"));
 }
 
 #[test]
@@ -673,11 +673,11 @@ fn navigator_browses_and_opens() {
     key(&mut r.a, KeyCode::Down);
     key(&mut r.a, KeyCode::Down);
     key(&mut r.a, KeyCode::Enter);
-    assert_eq!((r.a.doc.name().as_str(), r.a.focus), ("util.py", Pane::Editor));
+    assert_eq!((r.a.files.doc().name().as_str(), r.a.focus), ("util.py", Pane::Editor));
     let s = screen(&mut r.a);
     let y = s.lines().position(|l| l.contains("main.py")).unwrap() as u16;
     mouse(&mut r.a, DOWN, 5, y);
-    assert_eq!(r.a.doc.name(), "main.py");
+    assert_eq!(r.a.files.doc().name(), "main.py");
     ctrl(&mut r.a, 't'); // focuses, then hides
     ctrl(&mut r.a, 't');
     assert!(!r.a.show_navigator && r.a.focus == Pane::Editor);
@@ -696,7 +696,7 @@ fn find_file_from_anywhere() {
     }
     assert!(screen(&mut r.a).contains("pkg/deep/user_model.py"));
     key(&mut r.a, KeyCode::Enter);
-    assert_eq!(r.a.doc.buffer.text(), "# pkg/deep/user_model.py\n");
+    assert_eq!(r.a.files.doc().buffer.text(), "# pkg/deep/user_model.py\n");
 }
 
 // ---- completion ----
@@ -718,19 +718,19 @@ impl Run {
 fn completes_words_without_getting_in_the_way() {
     let mut r = Run::idle("customer_name = 1\n");
     r.a.services = vec![Box::new(crate::services::words::Words)];
-    r.a.doc.buffer.goto_line(2);
+    r.a.files.doc_mut().buffer.goto_line(2);
     typed(&mut r.a, "cu");
     r.offers("customer_name");
     assert!(screen(&mut r.a).contains("│ customer_name word │"), "{}", screen(&mut r.a));
     key(&mut r.a, KeyCode::Tab);
-    assert_eq!(r.a.doc.buffer.lines()[1], "customer_name");
+    assert_eq!(r.a.files.doc().buffer.lines()[1], "customer_name");
     ctrl(&mut r.a, 'z');
-    assert_eq!(r.a.doc.buffer.lines()[1], "cu");
+    assert_eq!(r.a.files.doc().buffer.lines()[1], "cu");
     key(&mut r.a, KeyCode::End);
     typed(&mut r.a, "s");
     r.offers("customer_name");
     key(&mut r.a, KeyCode::Enter); // not chosen, so Enter is just Enter
-    assert_eq!(r.a.doc.buffer.lines()[1..], ["cus", ""]);
+    assert_eq!(r.a.files.doc().buffer.lines()[1..], ["cus", ""]);
     typed(&mut r.a, "# cus");
     assert!(r.a.completion.is_none(), "not in comments");
     key(&mut r.a, KeyCode::Enter);
@@ -741,7 +741,7 @@ fn completes_words_without_getting_in_the_way() {
     r.offers("while");
     key(&mut r.a, KeyCode::Down);
     key(&mut r.a, KeyCode::Enter); // chosen
-    assert!(r.a.doc.buffer.lines().last().unwrap().len() > 2);
+    assert!(r.a.files.doc().buffer.lines().last().unwrap().len() > 2);
 }
 
 /// Needs a jedi that works: the private copy, or one in the Python on PATH.
@@ -753,7 +753,7 @@ fn smart_python_members_and_definitions() {
     r.a.start_services();
     key(&mut r.a, KeyCode::End);
     typed(&mut r.a, "\n");
-    r.a.doc.buffer.insert("import shapes\ns = shapes.Square()\ns.area()\n");
+    r.a.files.doc_mut().buffer.insert("import shapes\ns = shapes.Square()\ns.area()\n");
     typed(&mut r.a, "s.");
     let jedi = r.a.services.len() > 1;
     let end = Instant::now() + Duration::from_secs(15);
@@ -767,10 +767,10 @@ fn smart_python_members_and_definitions() {
         if let Ok(m) = r.rx.recv_timeout(Duration::from_millis(50)) { r.a.message(m) }
     }
     key(&mut r.a, KeyCode::Tab);
-    assert_eq!(r.a.doc.buffer.lines()[r.a.doc.buffer.cursor.line], "s.area");
+    assert_eq!(r.a.files.doc().buffer.lines()[r.a.files.doc().buffer.cursor.line], "s.area");
     ctrl(&mut r.a, 'd');
-    r.pump("definition", |a| a.doc.name() == "shapes.py");
-    assert_eq!(r.a.doc.buffer.cursor, pos(2, 4));
+    r.pump("definition", |a| a.files.doc().name() == "shapes.py");
+    assert_eq!(r.a.files.doc().buffer.cursor, pos(2, 4));
 }
 
 // ---- late events ----
@@ -786,7 +786,7 @@ impl Service for Silent { fn request(&self, _: Request, _: std::sync::Arc<Snapsh
 fn two_files(src: &str) -> (Run, std::path::PathBuf) {
     let mut r = Run::idle(src);
     r.a.services = vec![Box::new(Silent)];
-    let (prog, other) = (r.a.doc.path.clone().unwrap(), r.dir.path().join("other.py"));
+    let (prog, other) = (r.a.files.doc().path.clone().unwrap(), r.dir.path().join("other.py"));
     std::fs::write(&other, "two = 2\n").unwrap();
     r.a.open_path(&other);
     typed(&mut r.a, "precious");
@@ -813,14 +813,14 @@ fn late_definition_stays_out_of_the_way() {
     let id = look_up(&mut r);
     typed(&mut r.a, "x");
     place(&mut r, id, &other, 1);
-    assert_eq!((r.a.doc.name().as_str(), r.a.message.as_deref()), ("prog.py", Some("Defined in other.py, line 1")));
+    assert_eq!((r.a.files.doc().name().as_str(), r.a.message.as_deref()), ("prog.py", Some("Defined in other.py, line 1")));
 
     let id = look_up(&mut r);
     r.a.run(Cmd::Close);
     assert!(r.a.form.as_ref().unwrap().body[0].contains("prog.py"));
     place(&mut r, id, &other, 1);
     key(&mut r.a, KeyCode::Char('d'));
-    let open: Vec<_> = r.a.documents().map(|d| (d.name(), d.buffer.text())).collect();
+    let open: Vec<_> = r.a.files.iter().map(|d| (d.name(), d.buffer.text())).collect();
     assert_eq!(open, [("other.py".to_string(), "precioustwo = 2\n".to_string())], "Discard closes what it named");
 }
 
@@ -832,7 +832,7 @@ fn dialogs_act_on_the_file_they_are_about() {
     r.a.run(Cmd::Close);
     r.a.open_path(&other);
     key(&mut r.a, KeyCode::Char('d'));
-    assert!(r.a.documents().any(|d| d.buffer.text().contains("precious")));
+    assert!(r.a.files.iter().any(|d| d.buffer.text().contains("precious")));
 
     let (mut r, other) = two_files("one = 1\n");
     r.a.run(Cmd::SaveAs);
@@ -845,33 +845,33 @@ fn dialogs_act_on_the_file_they_are_about() {
 #[test]
 fn popup_belongs_to_one_word_in_one_file() {
     let (mut r, other) = two_files(&"x = 1\n".repeat(60));
-    r.a.doc.buffer.goto_line(61);
+    r.a.files.doc_mut().buffer.goto_line(61);
     typed(&mut r.a, "cus");
     suggest(&mut r, "customer");
     r.a.open_path(&other); // shorter
     screen(&mut r.a);
     key(&mut r.a, KeyCode::Tab);
-    assert!(!r.a.doc.buffer.text().contains("customer"));
+    assert!(!r.a.files.doc().buffer.text().contains("customer"));
 
     let (mut r, _) = two_files("a = 1\nb = 2\nc = 3\n");
     typed(&mut r.a, "cus");
     suggest(&mut r, "customer");
-    r.a.doc.buffer.goto_line(3);
+    r.a.files.doc_mut().buffer.goto_line(3);
     key(&mut r.a, KeyCode::Tab);
-    assert_eq!(r.a.doc.buffer.lines().len(), 4, "{:?}", r.a.doc.buffer.lines());
+    assert_eq!(r.a.files.doc().buffer.lines().len(), 4, "{:?}", r.a.files.doc().buffer.lines());
 }
 
 #[test]
 fn open_files_list_picks_files_not_positions() {
     let (mut r, other) = two_files("one = 1\n");
-    let prog = r.a.doc.path.clone().unwrap();
+    let prog = r.a.files.doc().path.clone().unwrap();
     r.a.run(Cmd::New);
     typed(&mut r.a, "scratch");
     r.a.run(Cmd::OpenFiles); // prog.py, other.py
     key(&mut r.a, KeyCode::Down);
     r.a.open_path(&prog);
     key(&mut r.a, KeyCode::Enter);
-    assert_eq!(r.a.doc.path, Some(other));
+    assert_eq!(r.a.files.doc().path, Some(other));
 }
 
 #[test]
@@ -898,7 +898,7 @@ fn download_carries_on_only_where_it_was_asked_for() {
     let done = || Msg::Installed("debugpy-1.8.21", Ok("/nowhere".into()));
     for case in ["same", "other file", "menu"] {
         let (mut r, other) = two_files("one = 1\n");
-        r.a.after_install = Some((r.a.doc.id, crate::run::debugger::Begin::Run));
+        r.a.after_install = Some((r.a.files.doc().id, crate::run::debugger::Begin::Run));
         match case {
             "other file" => { r.a.open_path(&other); }
             "menu" => key(&mut r.a, KeyCode::F(10)),
@@ -929,7 +929,7 @@ fn definition_message_does_not_depend_on_order() {
 #[test]
 fn debugger_waits_for_open_dialogs() {
     let Some(mut r) = debug("import helper, time\ntime.sleep(0.7)\nhelper.go()\n") else { return };
-    let (prog, helper) = (r.a.doc.path.clone().unwrap(), r.dir.path().join("helper.py"));
+    let (prog, helper) = (r.a.files.doc().path.clone().unwrap(), r.dir.path().join("helper.py"));
     std::fs::write(&helper, "def go():\n    x = 1\n    return x\n").unwrap();
     r.a.open_path(&helper);
     r.a.toggle_breakpoint(1);
@@ -937,18 +937,18 @@ fn debugger_waits_for_open_dialogs() {
     key(&mut r.a, KeyCode::F(5));
     r.a.run(Cmd::GotoLine);
     r.until("stop", |a, _| a.paused());
-    assert_eq!((r.a.doc.name().as_str(), title(&r.a)), ("prog.py", "Go to line"));
+    assert_eq!((r.a.files.doc().name().as_str(), title(&r.a)), ("prog.py", "Go to line"));
     assert_eq!(r.a.message.as_deref(), Some("Stopped in helper.py, line 2"));
     key(&mut r.a, KeyCode::Esc);
-    assert_eq!((r.a.doc.name().as_str(), r.a.exec_line()), ("helper.py", Some(1)));
+    assert_eq!((r.a.files.doc().name().as_str(), r.a.exec_line()), ("helper.py", Some(1)));
     // The same on the way back, when the program ends.
     r.a.run(Cmd::GotoLine);
     r.a.run(Cmd::Run);
     r.a.run(Cmd::GotoLine);
     r.until("exit", |a, _| a.debugger.is_none());
-    assert_eq!(r.a.doc.name(), "helper.py");
+    assert_eq!(r.a.files.doc().name(), "helper.py");
     key(&mut r.a, KeyCode::Esc);
-    assert_eq!(r.a.doc.name(), "prog.py");
+    assert_eq!(r.a.files.doc().name(), "prog.py");
 }
 
 #[test]

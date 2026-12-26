@@ -60,14 +60,14 @@ impl App {
     }
 
     pub(super) fn save_as_form(&mut self, then: Option<Then>) {
-        let mut f = Form::new(FormKind::SaveAs(self.doc.id, then), "Save as", &["Save", "Cancel"]);
-        let name = self.doc.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+        let mut f = Form::new(FormKind::SaveAs(self.files.doc().id, then), "Save as", &["Save", "Cancel"]);
+        let name = self.files.doc().path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
         f.fields.push(("Name", Input::new(name)));
         self.form = Some(f);
     }
 
     pub(super) fn overwrite_form(&mut self, what: String, path: Option<PathBuf>, then: Option<Then>) {
-        let mut f = Form::new(FormKind::Overwrite(self.doc.id, path, then), "Overwrite?", &["Overwrite", "Cancel"]);
+        let mut f = Form::new(FormKind::Overwrite(self.files.doc().id, path, then), "Overwrite?", &["Overwrite", "Cancel"]);
         f.body = vec![what];
         f.focus = 1; // the safe choice
         self.form = Some(f);
@@ -108,9 +108,9 @@ impl App {
                 if typed.is_empty() || path.is_dir() {
                     self.message = Some("Type a file name".into());
                     self.form = Some(f);
-                } else if path.exists() && self.doc.path.as_ref() != Some(&path) {
+                } else if path.exists() && self.files.doc().path.as_ref() != Some(&path) {
                     self.overwrite_form(format!("{typed} already exists."), Some(path), then);
-                } else if self.doc.path.as_ref() == Some(&path) {
+                } else if self.files.doc().path.as_ref() == Some(&path) {
                     self.save(then);
                 } else {
                     self.write(Some(&path), then);
@@ -144,7 +144,7 @@ impl App {
             FormKind::Get(p) => self.download(p),
             FormKind::Goto => match f.text(0).trim().parse() {
                 Ok(n) => {
-                    self.doc.buffer.goto_line(n);
+                    self.files.doc_mut().buffer.goto_line(n);
                     self.follow = true;
                 }
                 Err(_) => {
@@ -169,12 +169,12 @@ impl App {
                 self.search.1 = f.text(1).into();
                 let (needle, with, case) = self.search.clone();
                 if button == 1 {
-                    let n = self.doc.buffer.replace_all(&needle, &with, case);
+                    let n = self.files.doc_mut().buffer.replace_all(&needle, &with, case);
                     self.follow = true;
                     self.message = Some(format!("Replaced {n}"));
                 } else {
                     // Stays open: each press replaces the selected match and shows the next.
-                    let (_, hit) = self.doc.buffer.replace_next(&needle, &with, case);
+                    let (_, hit) = self.files.doc_mut().buffer.replace_next(&needle, &with, case);
                     self.found(hit);
                     self.form = Some(f);
                 }
@@ -218,15 +218,15 @@ impl App {
     }
 
     pub(super) fn pick_open_file(&mut self) {
-        if self.others.is_empty() {
+        if self.files.others().is_empty() {
             self.message = Some("No other files are open".into());
             return;
         }
-        let names = self.others.iter().map(|d| {
+        let names = self.files.others().iter().map(|d| {
             let dir = d.path.as_deref().and_then(Path::parent).map(|p| format!("  {}", p.display()));
             format!("{}{}{}", if d.buffer.modified() { "*" } else { "" }, d.name(), dir.unwrap_or_default())
         }).collect();
-        self.picker = Some(Picker::new(Pick::OpenFile(self.others.iter().map(|d| d.id).collect()), "Open files", names));
+        self.picker = Some(Picker::new(Pick::OpenFile(self.files.others().iter().map(|d| d.id).collect()), "Open files", names));
     }
 
     pub(super) fn pick_file(&mut self) {

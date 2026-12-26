@@ -1,20 +1,17 @@
 //! Talks to debugpy over the Debug Adapter Protocol. Never blocks: requests are sent, and
 //! answers come back through the UI's message queue to `handle`.
 use super::runner::same_name;
-use crate::{editor::buffer::pos, Msg};
+use crate::{editor::buffer::pos, workspace::Breakpoints, Msg};
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap},
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::mpsc::SyncSender,
     thread,
 };
-
-/// Breakpoint lines (from 0) by file.
-pub type Breakpoints = BTreeMap<PathBuf, BTreeSet<usize>>;
 
 /// How a session begins.
 #[derive(Clone, Copy, Debug, PartialEq)]

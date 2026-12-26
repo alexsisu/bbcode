@@ -11,10 +11,10 @@ pub fn navigator(buf: &mut Buffer, r: Rect, app: &App) {
         let picked = i == tree.selected && app.focus == Pane::Navigator;
         let mut style = if picked { t.picked } else { t.side };
         // Files that are open stand out; the one in the editor is underlined too.
-        if app.documents().any(|d| d.path.as_ref() == Some(&row.path)) {
+        if app.files.iter().any(|d| d.path.as_ref() == Some(&row.path)) {
             style = style.add_modifier(Modifier::BOLD);
         }
-        if app.doc.path.as_ref() == Some(&row.path) {
+        if app.files.doc().path.as_ref() == Some(&row.path) {
             style = style.add_modifier(Modifier::UNDERLINED);
         }
         let arrow = if !row.dir { ' ' } else if row.open { '▾' } else { '▸' };
