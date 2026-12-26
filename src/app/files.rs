@@ -16,16 +16,16 @@ impl App {
         self.bring(id);
         let mut f = Form::new(FormKind::Unsaved(id, then), "Unsaved changes", &["Save", "Discard", "Cancel"]);
         f.body = vec![format!("{} has been modified.", self.files.doc().name())];
-        self.form = Some(f);
+        self.show_form(f);
     }
 
     pub(super) fn proceed(&mut self, then: Then) {
         match then {
-            Then::Exit(_) => match self.runner.as_ref().filter(|r| r.running()) {
+            Then::Exit(_) => match self.session.runner().filter(|r| r.running()) {
                 Some(r) => {
                     let mut f = Form::new(FormKind::StopAndExit, "Still running", &["Stop and exit", "Cancel"]);
                     f.body = vec![format!("{} is still running.", file_name(&r.script))];
-                    self.form = Some(f);
+                    self.show_form(f);
                 }
                 None => self.quit = true,
             },

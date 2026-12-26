@@ -3,6 +3,11 @@ name = "bbcode"
 version = "0.1.0"
 edition = "2021"
 description = "A Borland-style terminal IDE for Python"
+license = "MIT"
+repository = "https://github.com/alexsisu/bbcode"
+keywords = ["python", "ide", "terminal", "tui", "debugger"]
+categories = ["command-line-utilities", "development-tools", "text-editors"]
+exclude = ["spike", "docs/images"]
 
 [dependencies]
 anyhow = "1"

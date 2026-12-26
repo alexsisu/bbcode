@@ -2,12 +2,8 @@
 use super::*;
 
 impl App {
-    pub(super) fn busy(&self) -> bool {
-        self.debugger.is_some() || self.runner.as_ref().is_some_and(Runner::running)
-    }
-
     pub(super) fn start_run(&mut self) {
-        if self.paused() {
+        if self.session.paused() {
             return self.step(Resume::Continue, Begin::Run);
         }
         // Like Turbo Pascal, a plain run stops at breakpoints if there are any.
@@ -17,7 +13,7 @@ impl App {
 
     /// Run or debug the file on screen, saving it first.
     pub(super) fn begin(&mut self, then: Then) {
-        if self.busy() {
+        if self.session.busy() {
             self.message = Some("Already running; Ctrl+F2 stops it".into());
             return;
         }
@@ -33,13 +29,10 @@ impl App {
         self.proceed(then);
     }
 
-    pub(super) fn reset_run(&mut self) {
-        self.runs += 1;
-        self.error = None;
+    /// Forget what the last run left in the view.
+    pub(super) fn before_run(&mut self) {
         self.error_mark = None;
         self.message = None;
-        self.runner = None; // the old terminal closes before the new one opens
-        self.debugger = None;
         self.later = None;
     }
 
@@ -49,47 +42,28 @@ impl App {
 
     pub(super) fn launch(&mut self) {
         let Some(path) = self.files.doc().path.clone() else { return };
-        self.reset_run();
+        self.before_run();
         if self.zoomed {
             self.focus = Pane::Output;
         }
-        let size = self.output_size();
-        match Runner::start(&path, size, self.runs, self.tx.clone()) {
-            Ok(r) => {
-                self.runner = Some(r);
-                self.focus = Pane::Output; // so input() just works
-            }
+        match self.session.run(&path, self.output_size(), self.tx.clone()) {
+            Ok(()) => self.focus = Pane::Output, // so input() just works
             Err(e) => self.fail(e),
         }
     }
 
-    pub(super) fn output(&mut self, id: u64, bytes: &[u8]) {
-        if let Some(r) = self.runner.as_mut().filter(|r| r.id() == id) {
-            r.output(bytes);
-        }
-    }
-
     pub(super) fn exited(&mut self, id: u64, status: ExitStatus) {
-        if self.runner.as_ref().is_none_or(|r| r.id() != id) {
-            return;
-        }
+        let Some(Ended { script, signal, code }) = self.session.exited(id, status) else { return };
         self.end_debugging();
         self.tree.refresh(); // the program may have written files
-        let Some(r) = self.runner.as_mut() else { return };
-        let name = file_name(&r.script);
-        let ok = status.success();
-        let signal = if r.stopping { Some("by you".into()) } else { status.signal().map(String::from) };
-        let code = status.exit_code();
-        r.ended = Some(status);
-        self.error = if ok || signal.is_some() { None } else { r.error() };
+        let name = file_name(&script);
         // Keys typed for the program must not land in the source, so the focus stays put.
         let back = if self.focus == Pane::Output { ". Esc returns to the editor" } else { "" };
-        self.message = Some(match (&self.error, signal) {
+        self.message = Some(match (self.session.error().cloned(), signal) {
             (Some(e), _) if self.files.doc().path.as_ref() == Some(&e.path) => {
                 if self.focus == Pane::Output && !self.files.doc().buffer.modified() {
-                    let (line, text) = (e.line, e.text.clone());
-                    self.mark_error(line);
-                    format!("Line {line}: {text}{back}")
+                    self.mark_error(e.line);
+                    format!("Line {}: {}{back}", e.line, e.text)
                 } else {
                     format!("Line {}: {}. Ctrl+E goes there", e.line, e.text)
                 }

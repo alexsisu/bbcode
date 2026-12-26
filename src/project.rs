@@ -1,5 +1,5 @@
 //! The folder being worked in: a tree to browse, and a search through all its files.
-use crate::Msg;
+use crate::msg::Msg;
 use std::{
     collections::{BTreeSet, VecDeque},
     fs,

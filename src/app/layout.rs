@@ -34,7 +34,7 @@ impl App {
         }
         let desk = Rect { x: left, width: desk.width - left, ..desk };
         let top = desk.height * 7 / 10;
-        let side = match (self.watches_visible(), self.debugger.is_some()) {
+        let side = match (self.watches_visible(), self.session.debugging()) {
             (false, _) => 0,
             (true, false) => (desk.width / 4).clamp(18, 40),
             (true, true) => (desk.width / 3).clamp(22, 60),
@@ -54,7 +54,7 @@ impl App {
 
     /// Hidden on narrow terminals so the code keeps its width; more insistent while debugging.
     pub(super) fn watches_visible(&self) -> bool {
-        let need = if self.debugger.is_some() { 54 } else { 72 };
+        let need = if self.session.debugging() { 54 } else { 72 };
         self.show_watches && self.size.width - self.navigator_width() >= need
     }
 

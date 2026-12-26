@@ -1,61 +1,113 @@
+<div align="center">
+
 # BBCode
 
-A Borland-style terminal IDE for Python, written in Rust.
+**The Borland feeling, for Python, in your terminal.**
 
-    cargo install --path .     # once; puts `bbcode` in ~/.cargo/bin
+F5 runs. F8 steps. F10 opens the menu. No setup, no browser, no mouse needed (though it works).
 
-    bbcode .                   # open a folder: starts in the navigator
-    bbcode a.py                # open a file; it is created on save if it does not exist
-    bbcode                     # the same as `bbcode .`
+![BBCode paused at a breakpoint, with variables and program output](docs/images/debugger.png)
 
-To work on it: `cargo run -- a.py` and `cargo test`.
+[Install](#install) · [Keys](#keys) · [Themes](#themes) · [Extend it](docs/extending.md) · [Help test it](#help-wanted-does-it-work-on-your-machine)
+
+</div>
+
+If you learned to program in Turbo Pascal or Turbo C, your fingers already know this editor.
+BBCode brings it back for Python: one small Rust program with an editor, a real terminal for your
+program's output, and a real debugger.
+
+## What it does
+
+- **Run with F5.** Your program gets a real terminal pane, so `input()`, colours and Ctrl+C work.
+- **Debug with F7, F8 and F9.** Breakpoints, watches, variables, call stack, run to cursor.
+- **Land on the error.** After a crash the cursor is on the line that failed.
+- **Find any file with Ctrl+R**, by typing a few letters of its name. Or browse with Ctrl+T.
+- **Complete as you type**, and jump to definitions with Ctrl+D.
+- **Pick up your `.venv`** without being told.
+- **Keep your work safe.** Files are saved in one step, and unsaved changes survive a crash.
+- **Be extended in any language.** A completion service is any program that reads and writes JSON
+  lines. [The whole recipe fits on a page.](docs/extending.md)
+
+## Install
+
+You need [Rust](https://rustup.rs) and Python 3.8 or newer.
+
+```sh
+cargo install --git https://github.com/alexsisu/bbcode
+```
+
+Then:
+
+```sh
+bbcode .        # open this folder
+bbcode a.py     # open a file, or start a new one
+```
+
+The debugger (debugpy) and smart completion (jedi) are fetched from PyPI the first time you want
+them, and only after asking. They go to `~/.local/share/bbcode`; your projects are not touched.
 
 ## Keys
 
-F1 lists them all, F10 opens the menu. On a Mac you may need fn+F-key.
+F1 shows them all. On a Mac you may need fn+F-key.
 
-| Key | Action | Key | Action |
-|---|---|---|---|
-| F5 | Run / continue | Ctrl+R | Find a file (also Ctrl+Shift+R) |
-| F7 / F8 | Step into / over | Ctrl+T | Navigator |
-| F9 | Breakpoint (or click the line number) | Ctrl+B | Open files |
-| F4 | Run to cursor | Ctrl+F / Ctrl+K | Find / replace |
-| Ctrl+F2 | Stop | Ctrl+D or F12 | Go to definition |
-| Ctrl+W | Add watch | Tab / Ctrl+Space | Accept / ask for a suggestion |
+| Run and debug | | Get around | | Edit | |
+|---|---|---|---|---|---|
+| **F5** | Run / continue | **Ctrl+R** | Find a file | **Ctrl+F** | Find |
+| **F7** / **F8** | Step into / over | **Ctrl+T** | Navigator | **Ctrl+K** | Replace |
+| **F9** | Breakpoint | **Ctrl+B** | Open files | **Tab** | Accept a suggestion |
+| **F4** | Run to cursor | **Ctrl+D** | Go to definition | **Ctrl+Space** | Suggest |
+| **Ctrl+F2** | Stop | **Ctrl+E** | Go to the error | **Ctrl+Z** / **Ctrl+Y** | Undo / redo |
+| **Ctrl+W** | Add a watch | **F6** | Next pane | **F2** | Save |
 
-## Behaviour worth knowing
+<details>
+<summary>Good to know</summary>
 
-- F5 saves all open files that have a name. With breakpoints set, it runs under the debugger.
+- F5 saves every open file that has a name. With breakpoints set, it runs under the debugger.
 - Programs start in the script's folder, with the nearest `.venv` or `venv` above it, then
-  `$VIRTUAL_ENV`, then `python3` on PATH.
-- While a program runs with the output pane focused, it gets every key except F-keys, Alt+menu
-  letters and Ctrl+Q. Ctrl+C interrupts it.
-- debugpy (debugging) and jedi (Options > Smart Python) are downloaded only after asking, to
-  `~/.local/share/bbcode`. Projects are never changed.
-- If the IDE is killed or crashes, unsaved work goes to `<file>.recovered1` beside the original.
-- Settings are in `~/.config/bbcode/config.toml`. Adding tools of your own: `docs/extending.md`.
+  `$VIRTUAL_ENV`, then `python3` on the PATH.
+- While your program runs in the focused output pane it gets every key except the F-keys,
+  Alt+menu letters and Ctrl+Q.
+- After a crash or a kill, unsaved work is in `<file>.recovered1` beside the original.
+- Settings are in `~/.config/bbcode/config.toml`.
 
-## Code
-
-    src/app/       state and behaviour, by topic (input, files, session, debug, assist...)
-    src/editor/    text buffer, file loading and saving, syntax colours
-    src/run/       running programs in a pseudo-terminal, debugpy client
-    src/services/  completion and other code knowledge, the extension point
-    src/ui/        drawing and themes; reads the app, never changes it
-    form, picker   reusable dialog widgets
-
-- Everything that happens reaches the UI thread as a `Msg` on one bounded channel.
-- All text changes go through `Buffer::splice`, which also moves breakpoints.
-- vt100 loses rows when it shrinks, so `Runner` replays its raw log (last 1-2 MB) on resize.
-- The debugger tests need `spike/debugpy/.venv` (see its README) and are skipped without it.
+</details>
 
 ## Themes
 
-Options > Theme. Colours come from, with thanks: Turbo Pascal Modern (ionis), Spaceduck
-(pineapplegiant), Night Owl(ish) (Sarah Drasner, batpigandme), Woolly Pro (DiamondBar9), Helsing
-(Caffeinated Minds) and Solarized (Ethan Schoonover).
+Ten of them, under Options > Theme. The default uses your terminal's own colours. Yes, the blue one
+is there.
+
+![Six of the themes](docs/images/themes.png)
+
+Colours come, with thanks, from Turbo Pascal Modern (ionis), Spaceduck (pineapplegiant), Night Owl
+(Sarah Drasner) and Night Owlish (batpigandme), Woolly Pro (DiamondBar9), Helsing (Caffeinated
+Minds) and Solarized (Ethan Schoonover).
+
+## Help wanted: does it work on your machine?
+
+BBCode has been tested on exactly one computer, an older Intel Mac. **The most useful thing you can
+do is try it on yours** and [tell us how it went](../../issues/new?template=platform-report.md),
+even if all is well. Ten minutes is plenty.
+
+| System | Terminal | Status |
+|---|---|---|
+| macOS 12, Intel | iTerm2, tmux | Works |
+| macOS on Apple silicon | any | **Not tried yet** |
+| Linux | GNOME Terminal, Konsole, Alacritty, kitty... | **Not tried yet** |
+| Any | Ghostty, WezTerm, over SSH | **Not tried yet** |
+| Python 3.10 and newer | | **Not tried yet** |
+| Windows, inside WSL | Windows Terminal | **Not tried yet** |
+| Windows itself | | Does not build yet; it needs someone who knows ConPTY |
+
+[CONTRIBUTING.md](CONTRIBUTING.md) has a short checklist, and what to know if you want to write code.
 
 ## Ideas for later
 
-Problems shown while typing (ruff), select and copy in the output pane, conditional breakpoints,
-Homebrew package.
+Problems shown while typing (ruff), selecting and copying in the output pane, conditional
+breakpoints, a Homebrew package. Pick one, or bring your own.
+
+## License
+
+[MIT](LICENSE): use it, change it, sell it, build something else out of it. The license asks only
+that its notice stays with the code. If BBCode ends up inside something of yours, a mention of the
+project with a link here would be a kind courtesy, though it is not a condition.

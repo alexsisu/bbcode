@@ -58,8 +58,9 @@ impl App {
     pub fn start_services(&mut self) {
         self.services.clear();
         self.lookup = None; // its answers will not come
-        if let Ok(py) = find_python(&self.tree.root) {
-            self.services.push(Box::new(Process::jedi(py.exe, JEDI.installed())));
+        self.service_python = self.folder_python();
+        if let Some(python) = self.service_python.clone() {
+            self.services.push(Box::new(Process::jedi(python, JEDI.installed())));
         }
         for line in &self.settings.services {
             self.services.push(Box::new(Process::shell(line)));
@@ -68,6 +69,10 @@ impl App {
     }
 
     fn ask(&mut self, what: Request) -> u64 {
+        // Suggest from the Python that would run this file.
+        if self.service_python.is_some() && self.folder_python().is_some_and(|p| Some(p) != self.service_python) {
+            self.start_services();
+        }
         self.requests += 1;
         let at = Arc::new(Snapshot {
             path: self.files.doc().path.clone(),
@@ -152,7 +157,7 @@ impl App {
         let moved = l.from != here;
         if let Answer::Place(Some((path, line))) = answer {
             self.lookup = None; // the first place wins
-            if moved || self.overlay() {
+            if moved || self.covered() {
                 self.message = Some(format!("Defined in {}, line {line}", file_name(&path)));
             } else if self.open_path(&path) {
                 self.message = None;

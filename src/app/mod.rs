@@ -5,6 +5,7 @@ mod dialogs;
 mod files;
 mod input;
 mod layout;
+mod overlay;
 mod search;
 mod session;
 #[cfg(test)]
@@ -22,14 +23,15 @@ use crate::{
     project::{Search, Tree},
     form::{resolve, Files, Input, Outcome},
     run::{
-        debugger::{Begin, Debugger, Effect, Resume},
-        runner::{find_python, pythons_on_path, ErrorAt, Runner},
+        debugger::{Begin, Effect, Resume},
+        runner::{find_python, pythons_on_path},
+        session::{Ended, Session},
     },
     services::{process::Process, words::Words, Answer, Item, Reply, Request, Service, Snapshot},
     settings::Settings,
-    ui::theme::{Theme, ThemeName},
+    theme::{Theme, ThemeName},
     workspace::Workspace,
-    Msg,
+    msg::Msg,
 };
 use anyhow::Result;
 use portable_pty::ExitStatus;
@@ -45,6 +47,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub use overlay::Overlay;
 use assist::{Completion, Lookup};
 use debug::Later;
 pub use dialogs::{Form, FormKind, Pick, Then};
@@ -60,20 +63,16 @@ pub struct App {
     pub focus: Pane,
     pub zoomed: bool,
     pub show_watches: bool,
-    /// Open menu and highlighted item.
-    pub menu: Option<(usize, usize)>,
-    pub form: Option<Form>,
+    pub overlay: Option<Overlay>,
     pub message: Option<String>,
     pub files: Workspace,
-    pub picker: Option<Picker<Pick>>,
     pub tree: Tree,
     pub show_navigator: bool,
     /// The file search feeding the picker, and its number.
     search_files: Option<Search>,
     searches: u64,
     pub highlight: Highlighter,
-    pub runner: Option<Runner>,
-    pub debugger: Option<Debugger>,
+    pub session: Session,
     /// Folder holding the debugpy package.
     pub debugpy: Option<PathBuf>,
     /// The package being downloaded.
@@ -81,21 +80,18 @@ pub struct App {
     /// The file to debug after that, and how.
     after_install: Option<(u64, Begin)>,
     services: Vec<Box<dyn Service>>,
+    /// The Python they were started for.
+    service_python: Option<PathBuf>,
     requests: u64,
     lookup: Option<Lookup>,
     pub completion: Option<Completion>,
-    /// When to decide that a resumed program is not about to stop again.
-    settle: Option<Instant>,
     later: Option<Later>,
     /// Expression and last value.
     pub watches: Vec<(String, String)>,
     pub side_row: usize,
     pub side_scroll: usize,
-    /// Why the last run failed.
-    error: Option<ErrorAt>,
     /// Line to show in red, while the text is still at this revision.
     error_mark: Option<(usize, u64)>,
-    runs: u64,
     tx: SyncSender<Msg>,
     clipboard: Clipboard,
     /// Last search: needle, replacement, match case.
@@ -114,13 +110,13 @@ impl App {
             None => Document::untitled(),
         };
         Ok(App {
-            size, theme: Theme::new(settings.theme, truecolor), settings, focus: Pane::Editor, zoomed: false, show_watches: true, menu: None, form: None,
-            message: None, files: Workspace::new(doc), picker: None,
+            size, theme: Theme::new(settings.theme, truecolor), settings, focus: Pane::Editor, zoomed: false, show_watches: true, overlay: None,
+            message: None, files: Workspace::new(doc),
             tree: Tree::new(root), show_navigator: false, search_files: None, searches: 0, highlight: Highlighter::new()?, clipboard,
-            debugger: None, debugpy: DEBUGPY.installed(), installing: None, services: vec![], requests: 0, lookup: None,
+            session: Session::default(), debugpy: DEBUGPY.installed(), installing: None, services: vec![], service_python: None, requests: 0, lookup: None,
             completion: None, after_install: None,
-            settle: None, later: None, watches: vec![], side_row: 0, side_scroll: 0,
-            runner: None, error: None, error_mark: None, runs: 0, tx,
+            later: None, watches: vec![], side_row: 0, side_scroll: 0,
+            error_mark: None, tx,
             search: Default::default(), follow: true, last_click: None, selecting: false, quit: false,
         })
     }
@@ -130,7 +126,7 @@ impl App {
         if self.too_small() {
             return;
         }
-        if let (Some(r), Some(run)) = (self.output_rect(), &mut self.runner) {
+        if let (Some(r), Some(run)) = (self.output_rect(), self.session.runner_mut()) {
             run.resize((r.height, r.width));
         }
         if let Some(r) = self.layout().watches {
@@ -169,7 +165,7 @@ impl App {
     }
 
     pub fn run(&mut self, cmd: Cmd) {
-        self.menu = None;
+        self.overlay = None;
         self.message = None;
         self.completion = None;
         if cmd.edits() || matches!(cmd, Cmd::Find | Cmd::FindNext | Cmd::Replace | Cmd::GotoLine) {
@@ -194,7 +190,7 @@ impl App {
                     "definitions, using jedi. Download it once from PyPI?".into(),
                     "Your projects are not touched.".into(),
                 ];
-                self.form = Some(f);
+                self.show_form(f);
             }
             Cmd::FindFile => self.pick_file(),
             Cmd::Navigator => {
@@ -243,28 +239,24 @@ impl App {
             Cmd::GotoLine => {
                 let mut f = Form::new(FormKind::Goto, "Go to line", &["OK", "Cancel"]);
                 f.fields.push(("Line", Input::new("")));
-                self.form = Some(f);
+                self.show_form(f);
             }
             Cmd::Run => self.start_run(),
-            Cmd::Stop => match self.runner.as_mut().filter(|r| r.running()) {
-                Some(r) => {
-                    r.stop();
-                    self.message = Some("Stopping...".into());
-                }
-                None if self.debugger.take().is_some() => self.message = Some("Stopped".into()),
-                None => self.message = Some("Nothing is running".into()),
-            },
+            Cmd::Stop => {
+                let say = self.session.stop();
+                self.message = Some(say.into());
+            }
             Cmd::StepInto => self.step(Resume::Into, Begin::Step),
             Cmd::StepOver => self.step(Resume::Over, Begin::Step),
             Cmd::StepOut => {
-                if self.paused() {
+                if self.session.paused() {
                     self.step(Resume::Out, Begin::Step);
                 } else {
                     self.message = Some("Step out works while the program is paused".into());
                 }
             }
             Cmd::RunToCursor => self.run_to_cursor(),
-            Cmd::Pause => match self.debugger.as_mut().filter(|d| !d.stopped) {
+            Cmd::Pause => match self.session.debugger_mut().filter(|d| !d.stopped) {
                 Some(d) => d.pause(),
                 None => self.message = Some("Nothing is running under the debugger (start it with F7 or F8)".into()),
             },
@@ -275,7 +267,7 @@ impl App {
             Cmd::ClearBreakpoints => {
                 let had = self.files.breakpoints();
                 self.files.clear_breakpoints();
-                if let Some(d) = &mut self.debugger {
+                if let Some(d) = self.session.debugger_mut() {
                     had.keys().for_each(|p| d.set_breakpoints(p, Default::default()));
                 }
             }
@@ -283,13 +275,13 @@ impl App {
                 let word = buf.selected_text().filter(|s| !s.contains('\n')).or_else(|| buf.word_at_cursor());
                 let mut f = Form::new(FormKind::Watch, "Add watch", &["Add", "Cancel"]);
                 f.fields.push(("Expression", Input::new(word.unwrap_or_default())));
-                self.form = Some(f);
+                self.show_form(f);
             }
-            Cmd::GotoError => match self.error.clone() {
+            Cmd::GotoError => match self.session.error().cloned() {
                 Some(e) => self.visit(e.path, e.line),
                 None => self.message = Some("The last run had no error".into()),
             },
-            Cmd::Menu => self.menu = Some((0, 0)),
+            Cmd::Menu => self.show_menu(0, 0),
             Cmd::Keys => self.info("Keys", KEYS),
             Cmd::About => self.info("About", &[
                 concat!("BBCode ", env!("CARGO_PKG_VERSION")),
@@ -322,17 +314,18 @@ impl App {
 
     pub fn message(&mut self, m: Msg) {
         match m {
-            Msg::Output(id, bytes) => self.output(id, &bytes),
+            Msg::Output(id, bytes) => self.session.output(id, &bytes),
             Msg::Exited(id, status) => self.exited(id, status),
             Msg::Dap(id, v) => {
-                let effects = self.debugger.as_mut().filter(|d| d.id() == id).map(|d| d.handle(v));
-                effects.into_iter().flatten().for_each(|e| self.effect(e));
+                for e in self.session.debugger_says(id, v) {
+                    self.effect(e);
+                }
             }
             Msg::DapClosed(id) => {
                 // Normally the program's own exit is reported first or right after.
-                if self.debugger.as_ref().is_some_and(|d| d.id() == id) {
+                if self.session.is_debugger(id) {
                     self.end_debugging();
-                    if self.runner.is_none() {
+                    if self.session.runner().is_none() {
                         self.message = Some("The debugger could not start (it needs Python 3.8 or newer)".into());
                     }
                 }
@@ -349,7 +342,7 @@ impl App {
                     Ok(dir) => {
                         self.debugpy = Some(dir);
                         // Carry on only if the user is still where they asked for it.
-                        match after.filter(|(id, _)| *id == self.files.doc().id && !self.overlay() && !self.busy()) {
+                        match after.filter(|(id, _)| *id == self.files.doc().id && !self.covered() && !self.session.busy()) {
                             Some((_, b)) => self.begin(Then::Debug(b)),
                             None => self.message = Some("The debugger is ready".into()),
                         }
@@ -358,7 +351,7 @@ impl App {
             }
             Msg::Answer { id, rank, answer } => self.answer(id, rank, answer),
             Msg::Files(id, files, done) => {
-                if let Some(p) = self.picker.as_mut().filter(|p| p.kind == Pick::File(id)) {
+                if let Some(p) = self.picker_mut().filter(|p| p.kind == Pick::File(id)) {
                     p.loading = !done;
                     p.add(files);
                 }

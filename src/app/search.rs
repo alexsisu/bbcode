@@ -16,7 +16,7 @@ impl App {
             f.fields.push(("Replace with", Input::new(self.search.1.clone())));
         }
         f.case = Some(self.search.2);
-        self.form = Some(f);
+        self.show_form(f);
     }
 
     pub(super) fn found(&mut self, hit: Option<bool>) -> bool {

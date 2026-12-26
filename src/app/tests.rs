@@ -1,4 +1,4 @@
-use crate::{Msg, app::*, editor::buffer::pos, clipboard::Clipboard, command::*, settings::Settings, ui::{self, theme::ThemeName}};
+use crate::{msg::Msg, app::*, editor::buffer::pos, clipboard::Clipboard, command::*, settings::Settings, theme::ThemeName, ui};
 use ratatui::{
     backend::TestBackend,
     crossterm::event::*,
@@ -39,10 +39,10 @@ fn draws_every_state(w: u16, h: u16) {
             for focus in [Pane::Editor, Pane::Output, Pane::Watches, Pane::Navigator] {
                 a.show_navigator = focus == Pane::Navigator;
                 for zoomed in [false, true] {
-                    a.form = None;
-                    a.picker = None;
+                    a.overlay = None;
                     if let Some(c) = cmd { a.run(*c) }
-                    (a.menu, a.focus, a.zoomed) = (menu, focus, zoomed);
+                    if let Some((m, i)) = menu { a.show_menu(m, i) }
+                    (a.focus, a.zoomed) = (focus, zoomed);
                     screen(&mut a);
                     mouse(&mut a, MouseEventKind::ScrollDown, w / 2, h / 2);
                 }
@@ -71,15 +71,15 @@ fn menu_keyboard_navigation_skips_separators() {
     key(&mut a, KeyCode::F(10));
     key(&mut a, KeyCode::Up); // wraps to Exit
     let last = MENUS[0].items.len() - 1;
-    assert_eq!(a.menu, Some((0, last)));
+    assert_eq!(a.menu(), Some((0, last)));
     key(&mut a, KeyCode::Up); // over the separator
-    assert_eq!(a.menu, Some((0, last - 2)));
+    assert_eq!(a.menu(), Some((0, last - 2)));
     key(&mut a, KeyCode::Left);
-    assert_eq!(a.menu, Some((MENUS.len() - 1, 0)));
+    assert_eq!(a.menu(), Some((MENUS.len() - 1, 0)));
     key(&mut a, KeyCode::Char('a'));
-    assert!(a.menu.is_none() && a.form.as_ref().unwrap().title == "About");
+    assert!(a.menu().is_none() && a.form().unwrap().title == "About");
     key(&mut a, KeyCode::Esc);
-    assert!(a.form.is_none());
+    assert!(a.form().is_none());
 }
 
 #[test]
@@ -98,7 +98,7 @@ fn mouse_menu_click_and_exit() {
     let mut a = app(80, 24);
     mouse(&mut a, DOWN, 2, 0);
     mouse(&mut a, UP, 2, 0);
-    assert_eq!(a.menu, Some((0, 0)), "stays open after the title click");
+    assert_eq!(a.menu(), Some((0, 0)), "stays open after the title click");
     let r = a.menu_rect(0);
     mouse(&mut a, DOWN, r.x + 3, r.y + MENUS[0].items.len() as u16);
     assert!(!a.quit);
@@ -129,7 +129,7 @@ fn typed(a: &mut App, s: &str) {
     }
 }
 fn title(a: &App) -> &str {
-    a.form.as_ref().map_or("", |f| f.title)
+    a.form().map_or("", |f| f.title)
 }
 
 #[test]
@@ -152,7 +152,7 @@ fn write_save_reopen() {
     key(&mut a, KeyCode::Enter);
     assert_eq!(title(&a), "Overwrite?");
     key(&mut a, KeyCode::Enter);
-    assert!(a.form.is_none() && std::fs::read_to_string(&p).unwrap().len() > 5);
+    assert!(a.form().is_none() && std::fs::read_to_string(&p).unwrap().len() > 5);
 }
 
 #[test]
@@ -188,7 +188,7 @@ fn unsaved_work_is_guarded() {
     ctrl(&mut a, 'q');
     assert!(!a.quit && title(&a) == "Unsaved changes");
     key(&mut a, KeyCode::Esc);
-    assert!(!a.quit && a.form.is_none());
+    assert!(!a.quit && a.form().is_none());
     std::fs::write(&p, "someone else").unwrap();
     ctrl(&mut a, 'q');
     key(&mut a, KeyCode::Enter); // Save: notices the other program
@@ -298,7 +298,7 @@ impl Run {
         let end = Instant::now() + Duration::from_secs(10);
         loop {
             screen(&mut self.a);
-            let s = self.a.runner.as_ref().map(|r| r.screen().contents()).unwrap_or_default();
+            let s = self.a.session.runner().map(|r| r.screen().contents()).unwrap_or_default();
             if ok(&self.a, &s) {
                 return s;
             }
@@ -316,7 +316,7 @@ impl Run {
         self.until(text, |_, s| s.contains(text))
     }
     fn ends(&mut self) -> String {
-        self.until("exit", |a, _| !a.runner.as_ref().unwrap().running())
+        self.until("exit", |a, _| !a.session.runner().unwrap().running())
     }
 }
 
@@ -426,12 +426,17 @@ fn clicking_a_traceback_line_goes_there() {
 // ---- debugging with the real debugpy ----
 
 /// Uses the copy in the spike's environment; without it these tests only say so.
+/// A test that cannot run must not look like one that passed.
+fn skip(why: &str) {
+    assert!(std::env::var_os("BBCODE_ALLOW_SKIP").is_some(), "{why}. Set BBCODE_ALLOW_SKIP=1 to go without");
+}
+
 fn debug(src: &str) -> Option<Run> {
     let lib = concat!(env!("CARGO_MANIFEST_DIR"), "/spike/debugpy/.venv/lib");
     let found = std::fs::read_dir(lib).ok().into_iter().flatten().flatten()
         .map(|e| e.path().join("site-packages")).find(|p| p.join("debugpy/adapter").is_dir());
     if found.is_none() {
-        eprintln!("SKIPPED: no debugpy in {lib}, see spike/debugpy/README.md");
+        skip(&format!("no debugpy in {lib}, see spike/debugpy/README.md"));
     }
     let mut r = Run::idle(src);
     r.a.debugpy = Some(found?);
@@ -445,7 +450,7 @@ impl Run {
     /// Wait until paused at this line (from 1) with variables loaded.
     fn paused_at(&mut self, line: usize) {
         self.until(&format!("pause at {line}"), |a, _| {
-            a.paused() && a.exec_line() == Some(line - 1) && !a.debugger.as_ref().unwrap().frames.is_empty()
+            a.session.paused() && a.exec_line() == Some(line - 1) && !a.session.debugger().unwrap().frames.is_empty()
         });
         assert_eq!((self.a.focus, self.a.files.doc().buffer.cursor.line), (Pane::Editor, line - 1));
     }
@@ -498,7 +503,7 @@ fn debug_step_watch_and_input() {
     r.paused_at(7);
     key(&mut r.a, KeyCode::F(5));
     assert!(r.ends().contains("Ana 5"));
-    assert!(r.a.debugger.is_none() && r.a.exec_line().is_none());
+    assert!(r.a.session.debugger().is_none() && r.a.exec_line().is_none());
 }
 
 #[test]
@@ -532,7 +537,7 @@ fn debug_other_file_and_exception() {
     key(&mut r.a, KeyCode::F(4));
     r.paused_at(2);
     key(&mut r.a, KeyCode::F(7));
-    r.until("helper.py", |a, _| a.files.doc().name() == "helper.py" && a.paused());
+    r.until("helper.py", |a, _| a.files.doc().name() == "helper.py" && a.session.paused());
     r.paused_at(2);
     key(&mut r.a, KeyCode::F(5));
     r.until("exception", |a, _| a.message.as_ref().is_some_and(|m| m.contains("ZeroDivisionError: division by zero. F5")));
@@ -560,7 +565,7 @@ fn debug_pause_exit_code_and_stop_kills() {
     key(&mut r.a, KeyCode::F(5));
     r.until("running", |a, _| a.focus == Pane::Output);
     r.a.run(Cmd::Pause);
-    r.until("pause", |a, _| a.paused() && a.exec_line().is_some_and(|l| l >= 3));
+    r.until("pause", |a, _| a.session.paused() && a.exec_line().is_some_and(|l| l >= 3));
     drop(r); // closing the IDE must not leave the program behind
     std::thread::sleep(Duration::from_millis(200));
     assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "program survived");
@@ -573,7 +578,7 @@ fn debugger_is_offered_not_fetched() {
     key(&mut r.a, KeyCode::F(8));
     assert_eq!(title(&r.a), "Debugger");
     key(&mut r.a, KeyCode::Esc);
-    assert!(r.a.form.is_none() && r.a.debugger.is_none() && r.a.runner.is_none());
+    assert!(r.a.form().is_none() && r.a.session.debugger().is_none() && r.a.session.runner().is_none());
 }
 
 #[test]
@@ -610,7 +615,7 @@ fn theme_picker_previews_and_cancels() {
     assert_eq!(a.theme.name, ThemeName::Terminal);
     a.run(Cmd::PickTheme);
     typed(&mut a, "borland\n");
-    assert!(a.theme.name == ThemeName::Borland && a.picker.is_none());
+    assert!(a.theme.name == ThemeName::Borland && a.picker().is_none());
 }
 
 #[test]
@@ -690,7 +695,7 @@ fn find_file_from_anywhere() {
     r.a.event(Event::Key(shifted));
     typed(&mut r.a, "usmo");
     let end = Instant::now() + Duration::from_secs(5);
-    while r.a.picker.as_ref().unwrap().loading {
+    while r.a.picker().unwrap().loading {
         assert!(Instant::now() < end);
         if let Ok(m) = r.rx.recv_timeout(Duration::from_millis(50)) { r.a.message(m) }
     }
@@ -761,8 +766,7 @@ fn smart_python_members_and_definitions() {
         let found = r.a.completion.as_ref().is_some_and(|c| c.rows().any(|i| i.label == "area" && i.kind == "function"));
         if found { break }
         if !jedi || Instant::now() > end {
-            eprintln!("SKIPPED: no working jedi");
-            return;
+            return skip("no Python with jedi on PATH (pip install jedi)");
         }
         if let Ok(m) = r.rx.recv_timeout(Duration::from_millis(50)) { r.a.message(m) }
     }
@@ -817,7 +821,7 @@ fn late_definition_stays_out_of_the_way() {
 
     let id = look_up(&mut r);
     r.a.run(Cmd::Close);
-    assert!(r.a.form.as_ref().unwrap().body[0].contains("prog.py"));
+    assert!(r.a.form().unwrap().body[0].contains("prog.py"));
     place(&mut r, id, &other, 1);
     key(&mut r.a, KeyCode::Char('d'));
     let open: Vec<_> = r.a.files.iter().map(|d| (d.name(), d.buffer.text())).collect();
@@ -837,7 +841,8 @@ fn dialogs_act_on_the_file_they_are_about() {
     let (mut r, other) = two_files("one = 1\n");
     r.a.run(Cmd::SaveAs);
     r.a.open_path(&other);
-    r.a.form.as_mut().unwrap().fields[0].1 = crate::form::Input::new("copy.py");
+    let Some(Overlay::Form(f)) = &mut r.a.overlay else { panic!() };
+    f.fields[0].1 = crate::form::Input::new("copy.py");
     key(&mut r.a, KeyCode::Enter);
     assert_eq!(std::fs::read_to_string(r.dir.path().join("copy.py")).unwrap(), "one = 1\n");
 }
@@ -883,10 +888,10 @@ fn giving_up_changes_lasts_for_one_exit_only() {
     ctrl(&mut r.a, 'q');
     key(&mut r.a, KeyCode::Char('d')); // give up prog.py
     key(&mut r.a, KeyCode::Char('s')); // other.py is read-only, so we stay
-    assert!(!r.a.quit && r.a.form.is_none(), "{:?}", r.a.message);
+    assert!(!r.a.quit && r.a.form().is_none(), "{:?}", r.a.message);
     ctrl(&mut r.a, 'q');
     let mut asked = vec![];
-    while let Some(f) = &r.a.form {
+    while let Some(f) = r.a.form() {
         asked.push(f.body[0].clone());
         key(&mut r.a, KeyCode::Char('d'));
     }
@@ -905,8 +910,8 @@ fn download_carries_on_only_where_it_was_asked_for() {
             _ => {}
         }
         r.a.message(done());
-        assert_eq!(r.a.debugger.is_some(), case == "same", "{case}");
-        assert!(r.a.form.is_none(), "{case}");
+        assert_eq!(r.a.session.debugger().is_some(), case == "same", "{case}");
+        assert!(r.a.form().is_none(), "{case}");
     }
 }
 
@@ -936,7 +941,7 @@ fn debugger_waits_for_open_dialogs() {
     r.a.open_path(&prog);
     key(&mut r.a, KeyCode::F(5));
     r.a.run(Cmd::GotoLine);
-    r.until("stop", |a, _| a.paused());
+    r.until("stop", |a, _| a.session.paused());
     assert_eq!((r.a.files.doc().name().as_str(), title(&r.a)), ("prog.py", "Go to line"));
     assert_eq!(r.a.message.as_deref(), Some("Stopped in helper.py, line 2"));
     key(&mut r.a, KeyCode::Esc);
@@ -945,7 +950,7 @@ fn debugger_waits_for_open_dialogs() {
     r.a.run(Cmd::GotoLine);
     r.a.run(Cmd::Run);
     r.a.run(Cmd::GotoLine);
-    r.until("exit", |a, _| a.debugger.is_none());
+    r.until("exit", |a, _| a.session.debugger().is_none());
     assert_eq!(r.a.files.doc().name(), "helper.py");
     key(&mut r.a, KeyCode::Esc);
     assert_eq!(r.a.files.doc().name(), "prog.py");
@@ -963,5 +968,178 @@ fn running_is_noticed_while_printing() {
         assert!(Instant::now() < end, "still shown as stopped");
         screen(&mut r.a);
         assert!(crate::step(&mut r.a, &r.rx).unwrap());
+    }
+}
+
+#[test]
+fn half_typed_input_stays_with_the_program() {
+    for (keys, focus) in [("h", Pane::Output), ("h\n", Pane::Editor)] {
+        let Some(mut r) = debug("import time\nprint('go', flush=True)\ntime.sleep(0.4)\nx = 1\n") else { return };
+        r.a.toggle_breakpoint(3);
+        key(&mut r.a, KeyCode::F(5));
+        r.shows("go");
+        for c in keys.chars() { key(&mut r.a, if c == '\n' { KeyCode::Enter } else { KeyCode::Char(c) }) }
+        r.until("stop", |a, _| a.session.paused());
+        assert_eq!((r.a.focus, r.a.exec_line()), (focus, Some(3)), "{keys:?}");
+        assert!(!r.a.files.doc().buffer.modified());
+    }
+}
+
+#[test]
+fn suggestions_come_from_the_python_that_runs_the_file() {
+    let mut r = Run::idle("x = 1\n");
+    r.a.start_services();
+    let sub = r.dir.path().join("sub");
+    let python = sub.join(".venv/bin/python");
+    std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+    std::fs::write(&python, "").unwrap();
+    std::fs::write(sub.join("b.py"), "").unwrap();
+    assert_ne!(r.a.service_python.as_ref(), Some(&python));
+    r.a.open_path(&sub.join("b.py"));
+    r.a.run(Cmd::Complete);
+    assert_eq!(r.a.service_python, Some(python));
+}
+
+/// Keys and late events in random order. Whatever happens: no panic, no file with unsaved work
+/// goes away unless a dialog named it, and events change neither text nor, under a dialog,
+/// the file on screen.
+#[test]
+fn nothing_is_lost_in_any_order() {
+    let seeds = std::env::var("BBCODE_SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(12);
+    for seed in 1..=seeds {
+        shuffle(seed);
+    }
+}
+
+fn shuffle(seed: u64) {
+    use crate::app::dialogs::{FormKind, Then};
+    use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
+    let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mut roll = move |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 33) as usize % n
+    };
+    // This Python does nothing and never ends, so runs and debugger stops are the test's to invent.
+    let mut r = Run::idle(&"value = 1\n".repeat(40));
+    let python = r.dir.path().join(".venv/bin/python");
+    std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+    std::fs::write(&python, "#!/bin/sh\nexec cat > /dev/null\n").unwrap();
+    std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let paths: Vec<_> = [("prog.py", 40), ("b.py", 3), ("c.py", 12)].map(|(n, lines)| {
+        let p = r.dir.path().join(n);
+        std::fs::write(&p, "value = 1\n".repeat(lines)).unwrap();
+        p
+    }).into();
+    r.a.services = vec![Box::new(Silent)];
+    r.a.debugpy = Some("/nowhere".into());
+    for p in &paths { r.a.open_path(p); }
+
+    let ctrl_keys = ['d', 's', 'n', 'z', 'y', 'b', 'r', 'f', 'k', 'g', 'a', 'x', 'v', 't', 'w', 'q', ' '];
+    let mut given_up = vec![];
+    for step in 0..150 {
+        match r.a.form().map(|f| &f.kind) {
+            Some(FormKind::Unsaved(id, Then::Exit(v))) => given_up = v.iter().chain([id]).copied().collect(),
+            _ if !r.a.covered() => given_up.clear(),
+            _ => {}
+        }
+        let named = if let Some(FormKind::Unsaved(id, _)) = r.a.form().map(|f| &f.kind) { Some(*id) } else { None };
+        let before: Vec<_> = r.a.files.iter().map(|d| (d.id, d.buffer.modified(), d.buffer.text())).collect();
+        let (active, covered) = (r.a.files.doc().id, r.a.covered());
+        let event = roll(3) == 0;
+        let what;
+        if event {
+            let place = (paths[roll(3)].clone(), 1 + roll(12));
+            let m = match roll(8) {
+                0 | 1 => Msg::Answer { id: r.a.lookup.as_ref().map_or(0, |l| l.id), rank: 0, answer: Answer::Place(Some(place)) },
+                2 | 3 => {
+                    let items = vec![Item { label: "value_of_it".into(), kind: "w".into() }];
+                    Msg::Answer { id: r.a.requests, rank: 0, answer: Answer::Items(items) }
+                }
+                4 => Msg::Installed("debugpy-1.8.21", Ok("/nowhere".into())),
+                5 => Msg::DapClosed(r.a.session.id()),
+                _ => {
+                    // A stop, then the stack that is asked for because of it.
+                    let id = r.a.session.id();
+                    r.a.message(Msg::Dap(id, json!({"type": "event", "event": "stopped", "body": {"threadId": 1}})));
+                    let seq = r.a.session.debugger().map_or(0, |d| d.last_request());
+                    let frame = json!({"id": 1, "name": "f", "line": place.1, "source": {"path": place.0}});
+                    Msg::Dap(id, json!({"type": "response", "request_seq": seq, "success": true, "body": {"stackFrames": [frame]}}))
+                }
+            };
+            what = "event".to_string();
+            r.a.message(m);
+        } else {
+            // In a menu only move about: some commands reach outside the test.
+            let menu = r.a.menu().is_some();
+            let (code, mods) = match roll(if menu { 3 } else { 12 }) {
+                0 => (KeyCode::Esc, KeyModifiers::NONE),
+                1 => (KeyCode::Down, KeyModifiers::NONE),
+                2 => (KeyCode::Up, KeyModifiers::NONE),
+                3 => (KeyCode::Enter, KeyModifiers::NONE),
+                4 => (KeyCode::Tab, KeyModifiers::NONE),
+                5 => (KeyCode::F([2, 4, 5, 6, 7, 8, 9, 10, 12][roll(9)]), KeyModifiers::NONE),
+                6 => (KeyCode::F(3), KeyModifiers::ALT),
+                7 | 8 => (KeyCode::Char(ctrl_keys[roll(ctrl_keys.len())]), KeyModifiers::CONTROL),
+                _ => (KeyCode::Char(['v', 'a', 'd', 's', '.', '1'][roll(6)]), KeyModifiers::NONE),
+            };
+            what = format!("{mods:?} {code:?}");
+            r.a.event(Event::Key(KeyEvent::new(code, mods)));
+        }
+        while let Ok(m) = r.rx.try_recv() { r.a.message(m) }
+        if r.a.deadline().is_some_and(|t| t <= Instant::now()) { r.a.tick() }
+        screen(&mut r.a);
+
+        let at = format!("seed {seed}, step {step}, {what}, dialog about {named:?}");
+        for (id, modified, text) in before {
+            match r.a.files.iter().find(|d| d.id == id) {
+                Some(d) => assert!(!event || d.buffer.text() == text, "an event changed {}: {at}", d.name()),
+                None if !modified || named == Some(id) => {}
+                None => {
+                    // "Save as" may have been the last step before closing it.
+                    let mut files = std::fs::read_dir(r.dir.path()).unwrap().flatten();
+                    let saved = files.any(|f| std::fs::read_to_string(f.path()).is_ok_and(|t| t == text));
+                    assert!(saved, "unsaved work is gone: {at}");
+                }
+            }
+        }
+        assert!(!event || !covered || r.a.files.doc().id == active, "switched under a dialog: {at}");
+        if r.a.quit {
+            assert_eq!(r.a.files.unsaved(&given_up), None, "left without asking: {at}");
+            return;
+        }
+    }
+}
+
+/// Which way dependencies point. If this fails, prefer moving code to changing the list.
+#[test]
+fn dependencies_point_inwards() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let forbidden: &[(&str, &[&str])] = &[
+        ("editor", &["ratatui", "msg", "app", "ui", "run", "services", "workspace"]),
+        ("workspace.rs", &["ratatui", "msg", "app", "ui", "run", "services"]),
+        ("services", &["ratatui", "app", "ui", "run", "workspace"]),
+        ("run", &["app", "ui", "services"]),
+        ("theme.rs", &["app", "ui"]),
+        ("settings.rs", &["app", "ui"]),
+        ("form.rs", &["app", "ui"]),
+        ("picker.rs", &["app", "ui"]),
+    ];
+    for (part, names) in forbidden {
+        let p = src.join(part);
+        let files = if p.is_dir() { std::fs::read_dir(&p).unwrap().map(|e| e.unwrap().path()).collect() } else { vec![p] };
+        for f in files.iter().filter(|f| f.extension().is_some_and(|e| e == "rs")) {
+            // Joined, so that `use crate::{` lists on several lines are seen whole.
+            let text: String = std::fs::read_to_string(f).unwrap().split_whitespace().collect();
+            for item in text.split(';').filter(|s| s.contains("usecrate::") || s.contains("useratatui") || s.contains("crate::")) {
+                for n in *names {
+                    let hit = item.contains(&format!("crate::{n}::")) || item.contains(&format!("use{n}::"))
+                        || (item.contains("usecrate::{") && [format!("{{{n}::"), format!(",{n}::")].iter().any(|s| item.contains(s)));
+                    assert!(!hit, "{} uses {n}", f.display());
+                }
+            }
+        }
     }
 }

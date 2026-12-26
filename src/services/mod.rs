@@ -7,7 +7,7 @@
 pub mod process;
 pub mod words;
 
-use crate::{editor::buffer::Pos, Msg};
+use crate::{editor::buffer::Pos, msg::Msg};
 use std::{
     path::PathBuf,
     sync::{mpsc::SyncSender, Arc},

@@ -1,5 +1,5 @@
 //! Private copies of Python packages the IDE uses, fetched from PyPI only after asking.
-use crate::Msg;
+use crate::msg::Msg;
 use anyhow::{bail, Context, Result};
 use std::{
     env, fs,

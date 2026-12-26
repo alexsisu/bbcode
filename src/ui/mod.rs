@@ -2,12 +2,12 @@
 mod dialog;
 mod editor;
 mod panes;
-pub mod theme;
 
 use crate::{
     app::{App, Form, Pane, MIN_SIZE},
     command::{HINTS, MENUS},
     picker::Picker,
+    theme::Theme,
     editor::{
         buffer::{cells, col_of, pos},
         highlight::Kind,
@@ -24,7 +24,6 @@ use ratatui::{
     widgets::{Block, BorderType, Clear, Paragraph, Widget},
     Frame,
 };
-use theme::Theme;
 
 pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
@@ -37,7 +36,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     let buf = f.buffer_mut();
     let l = app.layout();
     if let Some(r) = l.editor {
-        cursor = editor(buf, r, app).filter(|_| app.focus == Pane::Editor && app.menu.is_none());
+        cursor = editor(buf, r, app).filter(|_| app.focus == Pane::Editor && app.menu().is_none());
     }
     if let Some(r) = l.navigator {
         navigator(buf, r, app);
@@ -48,17 +47,17 @@ pub fn draw(f: &mut Frame, app: &App) {
     if let Some(r) = l.output {
         cursor = cursor.or(output(buf, r, app));
     }
-    if app.focus == Pane::Editor && app.menu.is_none() {
+    if app.focus == Pane::Editor && app.menu().is_none() {
         completion(buf, app);
     }
     menu_bar(buf, app);
     status_bar(buf, app);
-    if let Some((m, i)) = app.menu {
+    if let Some((m, i)) = app.menu() {
         drop_down(buf, app, m, i);
     }
-    if let Some(p) = &app.picker {
+    if let Some(p) = app.picker() {
         cursor = Some(picker(buf, app.desk(), p, &app.theme));
-    } else if let Some(form) = &app.form {
+    } else if let Some(form) = app.form() {
         cursor = dialog(buf, app.desk(), form, &app.theme);
     }
     if let Some(p) = cursor {
@@ -104,7 +103,7 @@ fn menu_bar(buf: &mut Buffer, app: &App) {
     }
     for (i, m) in MENUS.iter().enumerate() {
         let r = app.menu_title_rect(i);
-        let open = app.menu.is_some_and(|(open, _)| open == i);
+        let open = app.menu().is_some_and(|(open, _)| open == i);
         let (base, key) = if open { (t.bar_open, t.bar_open_key) } else { (t.bar, t.bar_key) };
         let line = Line::from(vec![
             Span::styled(" ", base),

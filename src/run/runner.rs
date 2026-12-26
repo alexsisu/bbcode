@@ -1,5 +1,5 @@
 //! Runs a Python program in a pseudo-terminal and keeps what it printed.
-use crate::Msg;
+use crate::msg::Msg;
 use anyhow::{bail, Context, Result};
 use portable_pty::{native_pty_system, CommandBuilder, ExitStatus, MasterPty, PtySize};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -20,7 +20,6 @@ const SCROLLBACK: usize = 10_000;
 const LOG_MAX: usize = 1 << 20;
 
 pub struct Runner {
-    id: u64,
     pub script: PathBuf,
     /// Which Python was chosen, for the pane title.
     pub python: String,
@@ -172,12 +171,11 @@ impl Runner {
             let _ = tx.send(Msg::Exited(id, status));
         });
         Ok(Runner {
-            id, script: script.into(), python: label, debuggee: None, stopping: false, master: pair.master, input, pid, done,
+            script: script.into(), python: label, debuggee: None, stopping: false, master: pair.master, input, pid, done,
             log: vec![], term: vt100::Parser::new(size.0, size.1, SCROLLBACK), ended: None,
         })
     }
 
-    pub fn id(&self) -> u64 { self.id }
     pub fn running(&self) -> bool { self.ended.is_none() }
     pub fn screen(&self) -> &vt100::Screen { self.term.screen() }
 

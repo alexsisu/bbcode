@@ -46,7 +46,7 @@ impl App {
     pub(super) fn info(&mut self, title: &'static str, body: &[&str]) {
         let mut f = Form::new(FormKind::Info, title, &["OK"]);
         f.body = body.iter().map(|s| s.to_string()).collect();
-        self.form = Some(f);
+        self.show_form(f);
     }
 
     pub(super) fn open_form(&mut self) {
@@ -56,21 +56,21 @@ impl App {
             Ok(files) => f.files = Some(files),
             Err(e) => return self.fail(e.into()),
         }
-        self.form = Some(f);
+        self.show_form(f);
     }
 
     pub(super) fn save_as_form(&mut self, then: Option<Then>) {
         let mut f = Form::new(FormKind::SaveAs(self.files.doc().id, then), "Save as", &["Save", "Cancel"]);
         let name = self.files.doc().path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
         f.fields.push(("Name", Input::new(name)));
-        self.form = Some(f);
+        self.show_form(f);
     }
 
     pub(super) fn overwrite_form(&mut self, what: String, path: Option<PathBuf>, then: Option<Then>) {
         let mut f = Form::new(FormKind::Overwrite(self.files.doc().id, path, then), "Overwrite?", &["Overwrite", "Cancel"]);
         f.body = vec![what];
         f.focus = 1; // the safe choice
-        self.form = Some(f);
+        self.show_form(f);
     }
 
     /// A dialog button was pressed. The dialog is closed unless put back.
@@ -97,7 +97,7 @@ impl App {
                         }
                         Err(e) => self.fail(e.into()),
                     }
-                    self.form = Some(f);
+                    self.show_form(f);
                 } else {
                     self.open_path(&std::path::absolute(&path).unwrap_or(path));
                 }
@@ -107,7 +107,7 @@ impl App {
                 let path = resolve(&self.folder(), typed);
                 if typed.is_empty() || path.is_dir() {
                     self.message = Some("Type a file name".into());
-                    self.form = Some(f);
+                    self.show_form(f);
                 } else if path.exists() && self.files.doc().path.as_ref() != Some(&path) {
                     self.overwrite_form(format!("{typed} already exists."), Some(path), then);
                 } else if self.files.doc().path.as_ref() == Some(&path) {
@@ -126,7 +126,7 @@ impl App {
             FormKind::Watch => {
                 let expr = f.text(0).trim().to_string();
                 if !expr.is_empty() {
-                    if let Some(d) = &mut self.debugger {
+                    if let Some(d) = self.session.debugger_mut() {
                         d.watch(&expr);
                     }
                     if !self.watches.iter().any(|(e, _)| *e == expr) {
@@ -149,7 +149,7 @@ impl App {
                 }
                 Err(_) => {
                     self.message = Some("Type a line number".into());
-                    self.form = Some(f);
+                    self.show_form(f);
                 }
             },
             FormKind::Find | FormKind::Replace => {
@@ -157,12 +157,12 @@ impl App {
                 self.search.2 = f.case.unwrap_or(false);
                 if self.search.0.is_empty() {
                     self.message = Some("Type something to find".into());
-                    self.form = Some(f);
+                    self.show_form(f);
                     return;
                 }
                 if matches!(f.kind, FormKind::Find) {
                     if !self.find_next() {
-                        self.form = Some(f);
+                        self.show_form(f);
                     }
                     return;
                 }
@@ -176,7 +176,7 @@ impl App {
                     // Stays open: each press replaces the selected match and shows the next.
                     let (_, hit) = self.files.doc_mut().buffer.replace_next(&needle, &with, case);
                     self.found(hit);
-                    self.form = Some(f);
+                    self.show_form(f);
                 }
             }
         }
@@ -185,9 +185,9 @@ impl App {
     pub(super) fn outcome(&mut self, o: Outcome) {
         match o {
             Outcome::Stay => {}
-            Outcome::Cancel => self.form = None,
+            Outcome::Cancel => self.overlay = None,
             Outcome::Press(i) => {
-                if let Some(f) = self.form.take() {
+                if let Some(Overlay::Form(f)) = self.overlay.take() {
                     self.submit(f, i);
                 }
             }
@@ -214,7 +214,7 @@ impl App {
         let names = ThemeName::ALL.iter().map(|t| t.label().to_string()).collect();
         let mut p = Picker::new(Pick::Theme(self.theme.name), "Theme", names);
         p.select_item(ThemeName::ALL.iter().position(|t| *t == self.theme.name).unwrap_or(0));
-        self.picker = Some(p);
+        self.show_picker(p);
     }
 
     pub(super) fn pick_open_file(&mut self) {
@@ -226,19 +226,19 @@ impl App {
             let dir = d.path.as_deref().and_then(Path::parent).map(|p| format!("  {}", p.display()));
             format!("{}{}{}", if d.buffer.modified() { "*" } else { "" }, d.name(), dir.unwrap_or_default())
         }).collect();
-        self.picker = Some(Picker::new(Pick::OpenFile(self.files.others().iter().map(|d| d.id).collect()), "Open files", names));
+        self.show_picker(Picker::new(Pick::OpenFile(self.files.others().iter().map(|d| d.id).collect()), "Open files", names));
     }
 
     pub(super) fn pick_file(&mut self) {
         self.searches += 1;
         let mut p = Picker::new(Pick::File(self.searches), "Find file", vec![]);
         p.loading = true;
-        self.picker = Some(p);
+        self.show_picker(p);
         self.search_files = Some(Search::start(self.tree.root.clone(), self.searches, self.tx.clone()));
     }
 
     pub(super) fn picked(&mut self, what: Picked) {
-        let Some(p) = &self.picker else { return };
+        let Some(p) = self.picker() else { return };
         match (what, p.kind.clone()) {
             (Picked::Stay, _) => {}
             // Show each theme as the user moves over it.
@@ -250,24 +250,24 @@ impl App {
             (Picked::Moved, _) => {}
             (Picked::Cancel, Pick::Theme(old)) => {
                 self.theme = self.theme.with(old);
-                self.picker = None;
+                self.overlay = None;
             }
             (Picked::Cancel, _) => {
-                self.picker = None;
+                self.overlay = None;
                 self.search_files = None;
             }
             (Picked::Item(i), Pick::File(_)) => {
                 let path = self.tree.root.join(p.item(i));
-                self.picker = None;
+                self.overlay = None;
                 self.search_files = None;
                 self.open_path(&path);
             }
             (Picked::Item(i), Pick::Theme(_)) => {
-                self.picker = None;
+                self.overlay = None;
                 self.set_theme(ThemeName::ALL[i]);
             }
             (Picked::Item(i), Pick::OpenFile(ids)) => {
-                self.picker = None;
+                self.overlay = None;
                 self.bring(ids[i]);
             }
         }

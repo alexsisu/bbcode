@@ -3,9 +3,8 @@
 Reviewed: commit b8d8e12, about 7,100 lines of Rust. Two reviews were made separately, by Claude
 (Opus) and by Fable, and then compared. The program was called BIBI then; it is BBCode now.
 
-**Update, same day:** steps 1 and 2 of the plan are done. Faults 1-14 and 16 are fixed, and each one
-with a failing test has a permanent test, except 14 (covered as part of the download test). Faults
-15 and 17 are open and belong to step 4. File and line references are to the reviewed commit.
+**Update, 26 December:** the whole plan is done, and all 17 faults are fixed. File and line
+references are to the reviewed commit, so they no longer match.
 
 How sure each point is: **[test]** a failing test shows it; **[code]** read in the code only.
 Tests by either reviewer were run by Claude on a copy of the commit.
@@ -94,7 +93,7 @@ may be late, replaced or never come.
 | Coverage | not measured | Needs a tool that is not installed. |
 
 The planted faults are small samples made with a script, not a full run of a mutation tool.
-Two tests report "ok" when debugpy or jedi is missing, although they were skipped.
+The debugger and jedi tests reported "ok" when those were missing, although they were skipped.
 
 ## What to take from the three sources
 
@@ -127,9 +126,9 @@ Two tests report "ok" when debugpy or jedi is missing, although they were skippe
 |---|---|---|---|---|
 | 1, done | Tie every pending thing to its file: dialogs, lists, popup, download, definition. Turn the failing tests into permanent ones first. | 1-6, 10, 11, 14 | Low | Strong |
 | 2, done | Repair the service process: time limit, clean shutdown, newest job per kind of request, restart count. Also the `#` and deadline faults. | 7-9, 12, 13, 16 | Low | Strong |
-| 3 | Extract Workspace, with one place that switches files. | Keeps 1-6 fixed by design | Medium: touches most of `app/` | Strong |
-| 4 | One Overlay type, and a Session module. Split `mouse` and `key` along the way. | 14, 15, 17 | Medium | Worth exploring |
-| 5 | Random-order event tests; move `Msg` and themes; make skipped tests visible; glossary. | Prevents a return | Low | Worth exploring |
+| 3, done | Extract Workspace, with one place that switches files. | Keeps 1-6 fixed by design | Medium: touches most of `app/` | Strong |
+| 4, done | One Overlay type, and a Session module. Split `mouse` and `key` along the way. | 14, 15, 17 | Medium | Worth exploring |
+| 5, done | Random-order event tests; move `Msg` and themes; make skipped tests visible; glossary. | Prevents a return | Low | Worth exploring |
 
 Fable put Workspace second. Claude puts the service repair before it, because it is small and separate.
 

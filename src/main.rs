@@ -3,12 +3,14 @@ mod clipboard;
 mod command;
 mod editor;
 mod form;
+mod msg;
 mod packages;
 mod picker;
 mod project;
 mod run;
 mod services;
 mod settings;
+mod theme;
 mod ui;
 mod workspace;
 
@@ -16,7 +18,7 @@ use anyhow::{bail, Result};
 use app::App;
 use clipboard::Clipboard;
 use command::Cmd;
-use portable_pty::ExitStatus;
+use msg::Msg;
 use ratatui::{
     backend::CrosstermBackend,
     crossterm::{
@@ -42,25 +44,6 @@ use std::{
     time::{Duration, Instant},
 };
 use settings::Settings;
-
-/// Everything that can wake the UI.
-pub enum Msg {
-    Input(Event),
-    InputClosed,
-    Terminate,
-    /// From the run with this number.
-    Output(u64, Vec<u8>),
-    Exited(u64, ExitStatus),
-    /// From the debugger of the run with this number.
-    Dap(u64, serde_json::Value),
-    DapClosed(u64),
-    /// A package was downloaded to this folder, or why not.
-    Installed(&'static str, Result<PathBuf, String>),
-    /// From the service with this rank, about the request with this number.
-    Answer { id: u64, rank: usize, answer: services::Answer },
-    /// Files found by the search with this number, and whether that was all.
-    Files(u64, Vec<String>, bool),
-}
 
 static ENHANCED_KEYS: AtomicBool = AtomicBool::new(false);
 

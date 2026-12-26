@@ -1,7 +1,7 @@
 //! Talks to debugpy over the Debug Adapter Protocol. Never blocks: requests are sent, and
 //! answers come back through the UI's message queue to `handle`.
 use super::runner::same_name;
-use crate::{editor::buffer::pos, workspace::Breakpoints, Msg};
+use crate::{editor::buffer::pos, workspace::Breakpoints, msg::Msg};
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::{
@@ -69,7 +69,6 @@ pub enum Effect {
 }
 
 pub struct Debugger {
-    id: u64,
     pub script: PathBuf,
     adapter: Child,
     stdin: ChildStdin,
@@ -151,7 +150,7 @@ impl Debugger {
             _ => None,
         };
         let mut d = Debugger {
-            id, script: script.into(), adapter, stdin, seq: 0, asks: HashMap::new(), epoch: 0, breakpoints,
+            script: script.into(), adapter, stdin, seq: 0, asks: HashMap::new(), epoch: 0, breakpoints,
             temporary, launch, configured: false, stopped: false, reason: String::new(), thread: 0,
             frames: vec![], frame: 0, vars: vec![], open: BTreeSet::new(),
         };
@@ -163,7 +162,8 @@ impl Debugger {
         Ok(d)
     }
 
-    pub fn id(&self) -> u64 { self.id }
+    #[cfg(test)]
+    pub fn last_request(&self) -> i64 { self.seq }
 
     fn write(&mut self, mut v: Value) {
         self.seq += 1;

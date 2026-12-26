@@ -1,5 +1,5 @@
 //! User settings: `key = "value"` lines in ~/.config/bbcode/config.toml.
-use crate::ui::theme::ThemeName;
+use crate::theme::ThemeName;
 use std::{env, fs, path::PathBuf};
 
 #[derive(Debug)]

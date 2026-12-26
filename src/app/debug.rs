@@ -14,10 +14,6 @@ pub struct Later {
 }
 
 impl App {
-    pub fn paused(&self) -> bool {
-        self.debugger.as_ref().is_some_and(|d| d.stopped)
-    }
-
     pub(super) fn folder_python(&self) -> Option<PathBuf> {
         find_python(&self.folder()).ok().map(|p| p.exe)
     }
@@ -34,16 +30,12 @@ impl App {
                 "Debugging needs debugpy, which is not installed yet.".into(),
                 "Download it once from PyPI? Your projects are not touched.".into(),
             ];
-            self.form = Some(f);
+            self.show_form(f);
             return;
         };
-        self.reset_run();
-        let started = find_python(&self.folder()).and_then(|py| {
-            Debugger::start(self.runs, &debugpy, &py.exe, &path, begin, self.files.breakpoints(), self.tx.clone())
-        });
-        match started {
-            Ok(d) => {
-                self.debugger = Some(d);
+        self.before_run();
+        match self.session.debug(&debugpy, &path, begin, self.files.breakpoints(), self.tx.clone()) {
+            Ok(()) => {
                 self.files.mark_started();
                 self.message = Some("Starting the debugger...".into());
                 self.watches.iter_mut().for_each(|w| w.1.clear());
@@ -58,12 +50,8 @@ impl App {
 
     /// Resume a paused program, or begin debugging if nothing is running.
     pub(super) fn step(&mut self, how: Resume, begin: Begin) {
-        match self.debugger.as_mut().filter(|d| d.stopped) {
-            Some(d) => {
-                d.resume(how);
-                self.settle = Some(Instant::now() + Duration::from_millis(300));
-            }
-            None => self.begin(Then::Debug(begin)),
+        if !self.session.resume(how) {
+            self.begin(Then::Debug(begin));
         }
     }
 
@@ -72,10 +60,9 @@ impl App {
         let code = self.files.doc().buffer.lines()[line].trim();
         if code.is_empty() || code.starts_with('#') {
             self.message = Some("No code on this line".into());
-        } else if self.paused() {
-            if let (Some(d), Some(p)) = (&mut self.debugger, &self.files.doc().path) {
-                d.run_to(p, line);
-                self.settle = Some(Instant::now() + Duration::from_millis(300));
+        } else if self.session.paused() {
+            if let Some(p) = &self.files.doc().path {
+                self.session.run_to(p, line);
             }
         } else {
             self.begin(Then::Debug(Begin::To(line)));
@@ -85,22 +72,20 @@ impl App {
     pub(super) fn toggle_breakpoint(&mut self, line: usize) {
         if !self.files.doc_mut().buffer.toggle_breakpoint(line) {
             self.message = Some("No code on this line".into());
-        } else if let (Some(d), Some(p)) = (&mut self.debugger, &self.files.doc().path) {
+        } else if let (Some(d), Some(p)) = (self.session.debugger_mut(), &self.files.doc().path) {
             d.set_breakpoints(p, self.files.doc().buffer.breakpoints().clone());
         }
     }
 
     /// When `tick` wants to be called.
     pub fn deadline(&self) -> Option<Instant> {
-        self.settle
+        self.session.deadline()
     }
 
-    /// A resumed program has not stopped again: it is running, perhaps waiting for input.
+    /// The time `deadline` gave has come.
     pub fn tick(&mut self) {
-        self.settle = None;
-        if let Some(d) = self.debugger.as_mut().filter(|d| !d.stopped) {
-            d.forget_stop();
-            if self.focus == Pane::Editor && !self.overlay() {
+        if self.session.tick() {
+            if self.focus == Pane::Editor && !self.covered() {
                 self.focus = Pane::Output;
             }
             self.message = Some("Running...".into());
@@ -109,39 +94,25 @@ impl App {
 
     /// The line execution is at, if this file is where it stopped.
     pub fn exec_line(&self) -> Option<usize> {
-        let (path, at) = self.debugger.as_ref()?.place()?;
+        let (path, at) = self.session.debugger()?.place()?;
         (self.files.doc().path.as_deref() == Some(path)).then_some(at.line)
     }
 
     /// The program being debugged is not the text on screen any more.
     pub fn stale(&self) -> bool {
-        self.debugger.is_some() && self.files.doc().buffer.revision() != self.files.doc().started_from
+        self.session.debugging() && self.files.doc().buffer.revision() != self.files.doc().started_from
     }
 
     pub(super) fn effect(&mut self, e: Effect) {
         match e {
             Effect::Spawn { seq, args } => {
-                let size = self.output_size();
-                let Some(d) = &mut self.debugger else { return };
-                match Runner::start_debuggee(&args, &d.script, size, d.id(), self.tx.clone()) {
-                    Ok(r) => {
-                        d.spawned(seq, Ok(r.pid()));
-                        self.runner = Some(r);
-                        self.message = None;
-                    }
-                    Err(e) => {
-                        d.spawned(seq, Err(e.to_string()));
-                        self.fail(e);
-                    }
+                match self.session.spawn(seq, &args, self.output_size(), self.tx.clone()) {
+                    Ok(()) => self.message = None,
+                    Err(e) => self.fail(e),
                 }
             }
-            Effect::Process(pid) => {
-                if let Some(r) = &mut self.runner {
-                    r.debuggee = Some(pid);
-                }
-            }
+            Effect::Process(_) => {} // the session's own business
             Effect::Stopped => {
-                self.settle = None;
                 self.message = None;
                 self.show_frame();
             }
@@ -151,16 +122,13 @@ impl App {
                 }
             }
             Effect::Message(m) => self.message = Some(m),
-            Effect::Failed(why) => {
-                self.debugger = None;
-                self.message = Some(format!("The debugger could not start: {why}"));
-            }
+            Effect::Failed(why) => self.message = Some(format!("The debugger could not start: {why}")),
         }
     }
 
     /// Bring the selected stack frame into the editor and refresh the watches.
     pub(super) fn show_frame(&mut self) {
-        let Some(d) = &mut self.debugger else { return };
+        let Some(d) = self.session.debugger_mut() else { return };
         for (expr, _) in &self.watches {
             d.watch(expr);
         }
@@ -168,26 +136,30 @@ impl App {
             self.message = Some("Stopped where there is no source to show".into());
             return;
         };
-        if self.overlay() {
+        if self.covered() {
             self.message = Some(format!("Stopped in {}, line {}", file_name(&path), at.line + 1));
             self.later = Some(Later { doc: self.files.doc().id, to: None });
             return;
         }
+        // Half a line typed for the program must not end up in the source.
+        let typing = self.program_listens() && self.session.typing();
         if !self.open_path(&path) {
             return;
         }
         self.files.doc_mut().buffer.goto_line(at.line + 1);
-        self.focus = Pane::Editor;
         self.follow = true;
+        if typing {
+            self.focus = Pane::Output;
+            self.message = Some(format!("Stopped at line {}. You are still typing for the program; F6 leaves it", at.line + 1));
+        }
     }
 
     pub(super) fn end_debugging(&mut self) {
-        self.settle = None;
         self.later = None;
-        let Some(d) = self.debugger.take() else { return };
+        let Some(d) = self.session.end_debugging() else { return };
         // Stepping may have led to another file; come back to the one being worked on.
         if self.files.doc().path.as_ref() != Some(&d.script) {
-            if self.overlay() {
+            if self.covered() {
                 self.later = Some(Later { doc: self.files.doc().id, to: Some(d.script.clone()) });
             } else {
                 self.return_to(&d.script);
@@ -203,12 +175,12 @@ impl App {
 
     /// Once dialogs are closed, do what had to wait for that.
     pub(super) fn catch_up(&mut self) {
-        if self.overlay() {
+        if self.covered() {
             return;
         }
         match self.later.take().filter(|l| l.doc == self.files.doc().id) {
             Some(Later { to: Some(script), .. }) => self.return_to(&script),
-            Some(Later { to: None, .. }) if self.paused() => self.show_frame(),
+            Some(Later { to: None, .. }) if self.session.paused() => self.show_frame(),
             _ => {}
         }
     }
@@ -217,7 +189,7 @@ impl App {
     pub fn side_rows(&self) -> Vec<(Side, bool, String)> {
         let mut rows = vec![];
         let head = |s: &str| (Side::Nothing, true, s.to_string());
-        if self.debugger.is_some() {
+        if self.session.debugging() {
             rows.push(head("Watches"));
         }
         if self.watches.is_empty() {
@@ -226,7 +198,7 @@ impl App {
         for (i, (e, v)) in self.watches.iter().enumerate() {
             rows.push((Side::Watch(i), false, if v.is_empty() { format!(" {e}") } else { format!(" {e} = {v}") }));
         }
-        let Some(d) = self.debugger.as_ref().filter(|d| !d.frames.is_empty()) else { return rows };
+        let Some(d) = self.session.debugger().filter(|d| !d.frames.is_empty()) else { return rows };
         rows.push(head("Variables"));
         for (i, v) in d.vars.iter().enumerate() {
             let arrow = if !v.expandable() { ' ' } else if v.open { '▾' } else { '▸' };
@@ -244,7 +216,7 @@ impl App {
     pub(super) fn side_action(&mut self) {
         let rows = self.side_rows();
         let Some((what, _, text)) = rows.get(self.side_row) else { return };
-        match (*what, &mut self.debugger) {
+        match (*what, self.session.debugger_mut()) {
             (Side::Frame(i), Some(d)) => {
                 d.select_frame(i);
                 self.show_frame();
