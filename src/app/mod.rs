@@ -297,7 +297,7 @@ impl App {
             Cmd::Menu => self.menu = Some((0, 0)),
             Cmd::Keys => self.info("Keys", KEYS),
             Cmd::About => self.info("About", &[
-                concat!("BIBI ", env!("CARGO_PKG_VERSION")),
+                concat!("BBCode ", env!("CARGO_PKG_VERSION")),
                 "A Borland-style IDE for Python",
             ]),
             Cmd::Zoom => self.zoomed = !self.zoomed,

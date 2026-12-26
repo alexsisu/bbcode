@@ -27,7 +27,7 @@ impl Package {
     fn home(&self) -> Option<PathBuf> {
         let data = env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
         let data = data.or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".local/share")))?;
-        Some(data.join("bibi").join(self.folder))
+        Some(data.join("bbcode").join(self.folder))
     }
 
     /// The folder to import it from, if it has been installed.

@@ -1,12 +1,14 @@
-# BIBI
+# BBCode
 
 A Borland-style terminal IDE for Python, written in Rust.
 
-    cargo install --path .   # then: bibi, bibi file.py or bibi folder/
-    cargo run -- file.py
-    cargo test
+    cargo install --path .     # once; puts `bbcode` in ~/.cargo/bin
 
-Started without a file, it opens the navigator on the current folder.
+    bbcode .                   # open a folder: starts in the navigator
+    bbcode a.py                # open a file; it is created on save if it does not exist
+    bbcode                     # the same as `bbcode .`
+
+To work on it: `cargo run -- a.py` and `cargo test`.
 
 ## Keys
 
@@ -29,9 +31,9 @@ F1 lists them all, F10 opens the menu. On a Mac you may need fn+F-key.
 - While a program runs with the output pane focused, it gets every key except F-keys, Alt+menu
   letters and Ctrl+Q. Ctrl+C interrupts it.
 - debugpy (debugging) and jedi (Options > Smart Python) are downloaded only after asking, to
-  `~/.local/share/bibi`. Projects are never changed.
+  `~/.local/share/bbcode`. Projects are never changed.
 - If the IDE is killed or crashes, unsaved work goes to `<file>.recovered1` beside the original.
-- Settings are in `~/.config/bibi/config.toml`. Adding tools of your own: `docs/extending.md`.
+- Settings are in `~/.config/bbcode/config.toml`. Adding tools of your own: `docs/extending.md`.
 
 ## Code
 

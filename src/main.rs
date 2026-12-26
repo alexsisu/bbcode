@@ -126,10 +126,10 @@ fn spawn_sources(tx: SyncSender<Msg>) -> Result<()> {
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.len() > 1 || args.first().is_some_and(|a| a.to_string_lossy().starts_with('-')) {
-        bail!("usage: bibi [file.py | folder]");
+        bail!("usage: bbcode [file.py | folder]");
     }
     if !stdout().is_terminal() {
-        bail!("bibi needs to run in a terminal");
+        bail!("bbcode needs to run in a terminal");
     }
     // A folder is browsed; a file is edited, within the current folder if it is in there.
     let here = std::env::current_dir()?;
@@ -155,8 +155,8 @@ fn main() -> Result<()> {
     if !app.quit {
         for doc in app.documents().filter(|d| d.buffer.modified()) {
             let _ = match doc.write_recovery() {
-                Ok(p) => writeln!(stderr(), "bibi: unsaved changes were written to {}", p.display()),
-                Err(e) => writeln!(stderr(), "bibi: could not rescue {}: {e:#}", doc.name()),
+                Ok(p) => writeln!(stderr(), "bbcode: unsaved changes were written to {}", p.display()),
+                Err(e) => writeln!(stderr(), "bbcode: could not rescue {}: {e:#}", doc.name()),
             };
         }
     }
@@ -174,7 +174,7 @@ fn run(app: &mut App, tx: SyncSender<Msg>, rx: Receiver<Msg>) -> Result<()> {
         app.prepare();
         term.draw(|f| ui::draw(f, app))?;
         #[cfg(debug_assertions)]
-        if std::env::var_os("BIBI_TEST_PANIC").is_some() && app.doc.buffer.modified() {
+        if std::env::var_os("BBCODE_TEST_PANIC").is_some() && app.doc.buffer.modified() {
             panic!("test panic");
         }
         if !step(app, &rx)? {

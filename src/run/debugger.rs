@@ -159,7 +159,7 @@ impl Debugger {
             frames: vec![], frame: 0, vars: vec![], open: BTreeSet::new(),
         };
         d.ask("initialize", json!({
-            "clientID": "bibi", "adapterID": "debugpy", "pathFormat": "path",
+            "clientID": "bbcode", "adapterID": "debugpy", "pathFormat": "path",
             "linesStartAt1": true, "columnsStartAt1": true,
             "supportsRunInTerminalRequest": true, "supportsVariableType": true,
         }), Ask::Initialize);

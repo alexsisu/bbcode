@@ -137,7 +137,7 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
     }
     let dir = target.parent().context("bad path")?;
     let name = target.file_name().context("bad path")?.to_string_lossy();
-    let tmp = dir.join(format!(".{name}.bibi{}", std::process::id()));
+    let tmp = dir.join(format!(".{name}.bbcode{}", std::process::id()));
     // Renaming over a hard link would detach it from its other names.
     let linked = old.as_ref().is_some_and(|m| m.nlink() > 1);
     let created = if linked { None } else { OpenOptions::new().write(true).create_new(true).open(&tmp).ok() };

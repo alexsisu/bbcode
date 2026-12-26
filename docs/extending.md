@@ -1,10 +1,10 @@
-# Extending BIBI
+# Extending BBCode
 
-Completion and go-to-definition come from *services*. BIBI asks all of them and merges the answers.
+Completion and go-to-definition come from *services*. BBCode asks all of them and merges the answers.
 
 ## A service in any language
 
-Add a line to `~/.config/bibi/config.toml` (in double quotes, write `\"` for a quote); the command is run by `/bin/sh` when first needed:
+Add a line to `~/.config/bbcode/config.toml` (in double quotes, write `\"` for a quote); the command is run by `/bin/sh` when first needed:
 
     service.mine = "python3 /path/to/my_service.py"
 
@@ -19,7 +19,7 @@ It reads one JSON object per line and must write exactly one line in reply to ea
 - Reply `{}` to methods you do not know: more may be added.
 - Flush after each line. While you are busy, only the newest request of each method waits for you.
 - Answer within 20 seconds, or the process is stopped and started again for the next request.
-  After three failures in a row BIBI leaves it alone until the next start.
+  After three failures in a row BBCode leaves it alone until the next start.
 - To say that you cannot work, reply `{"error": "why"}`.
 
 A complete example:

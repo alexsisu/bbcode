@@ -1,7 +1,7 @@
 # Architecture review, 25 December 2026
 
 Reviewed: commit b8d8e12, about 7,100 lines of Rust. Two reviews were made separately, by Claude
-(Opus) and by Fable, and then compared.
+(Opus) and by Fable, and then compared. The program was called BIBI then; it is BBCode now.
 
 **Update, same day:** steps 1 and 2 of the plan are done. Faults 1-14 and 16 are fixed, and each one
 with a failing test has a permanent test, except 14 (covered as part of the download test). Faults

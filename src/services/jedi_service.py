@@ -1,4 +1,4 @@
-# Answers bibi's requests with jedi. Reads and writes one JSON object per line.
+# Answers bbcode's requests with jedi. Reads and writes one JSON object per line.
 import json
 import sys
 

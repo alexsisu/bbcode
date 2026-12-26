@@ -1,4 +1,4 @@
-//! User settings: `key = "value"` lines in ~/.config/bibi/config.toml.
+//! User settings: `key = "value"` lines in ~/.config/bbcode/config.toml.
 use crate::ui::theme::ThemeName;
 use std::{env, fs, path::PathBuf};
 
@@ -43,7 +43,7 @@ impl Settings {
     pub fn load() -> Self {
         let base = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute())
             .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
-        Self::from_file(base.map(|b| b.join("bibi/config.toml")))
+        Self::from_file(base.map(|b| b.join("bbcode/config.toml")))
     }
 
     pub fn from_file(file: Option<PathBuf>) -> Self {
@@ -81,7 +81,7 @@ impl Settings {
 #[test]
 fn settings_keep_other_lines() {
     let d = tempfile::tempdir().unwrap();
-    let f = d.path().join("bibi/config.toml");
+    let f = d.path().join("bbcode/config.toml");
     let mut s = Settings::from_file(Some(f.clone()));
     assert_eq!(s.theme, ThemeName::Terminal);
     s.theme = ThemeName::Commander;

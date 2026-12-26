@@ -1,5 +1,5 @@
 [package]
-name = "bibi"
+name = "bbcode"
 version = "0.1.0"
 edition = "2021"
 description = "A Borland-style terminal IDE for Python"
