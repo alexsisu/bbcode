@@ -2,8 +2,10 @@
 use super::*;
 use std::{collections::{HashMap, HashSet}, thread};
 
-const KEYWORDS: &str = "False None True and as assert async await break case class continue def del elif else except \
-    finally for from global if import in is lambda match nonlocal not or pass raise return try while with yield";
+/// Keywords that can stand inside a line, and those that only begin a statement.
+const KEYWORDS: &str = "False None True and as async await else for from if import in is lambda not or yield";
+const STATEMENTS: &str = "assert break case class continue def del elif except finally global match nonlocal pass raise \
+    return try while with";
 const BUILTINS: &str = "abs all any ascii bin bool breakpoint bytearray bytes callable chr classmethod compile complex \
     delattr dict dir divmod enumerate eval exec filter float format frozenset getattr globals hasattr hash help hex id \
     input int isinstance issubclass iter len list locals map max memoryview min next object oct open ord pow print \
@@ -53,10 +55,12 @@ fn words(at: &Snapshot) -> Vec<Item> {
     let mut seen: Vec<(&str, usize)> = count.into_iter().collect();
     seen.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
     let mut items: Vec<Item> = seen.into_iter().map(|(w, _)| Item { label: w.into(), kind: "word".into() }).collect();
-    if !member {
-        let own: HashSet<&str> = KEYWORDS.split_whitespace().chain(BUILTINS.split_whitespace()).collect();
+    let before = at.text[line_start..typed].trim_start();
+    if !member && !before.starts_with("import ") && !before.starts_with("from ") {
+        let begins = before.is_empty() || before.trim_end().ends_with([':', ';']) || before == "async ";
+        let own: HashSet<&str> = [KEYWORDS, STATEMENTS, BUILTINS].iter().flat_map(|l| l.split_whitespace()).collect();
         items.retain(|i| !own.contains(i.label.as_str()));
-        items.extend(known("keyword", KEYWORDS).chain(known("builtin", BUILTINS)));
+        items.extend(known("keyword", if begins { STATEMENTS } else { "" }).chain(known("keyword", KEYWORDS)).chain(known("builtin", BUILTINS)));
     }
     items
 }
@@ -71,6 +75,7 @@ fn words_know_members_from_names() {
     let has = |v: &[Item], w: &str| v.iter().any(|i| i.label == w);
     let v = words(&at("total = cart.price\ntot"));
     assert!(has(&v, "total") && has(&v, "price") && has(&v, "while") && !has(&v, "tot"));
+    assert!(!has(&words(&at("x = 1\nreturn no")), "nonlocal") && !has(&words(&at("import o")), "open"));
     let v = words(&at("total = cart.price\ncart."));
     assert!(has(&v, "price") && !has(&v, "total") && !has(&v, "while"));
 }

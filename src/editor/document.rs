@@ -4,7 +4,7 @@ use anyhow::{bail, Context, Result};
 use std::{
     fs::{self, File, OpenOptions},
     hash::{DefaultHasher, Hash, Hasher},
-    io::{ErrorKind, Write},
+    io::{ErrorKind, Seek, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
@@ -204,13 +204,19 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
 
 /// For files that cannot be replaced. A complete copy exists until the new text is safe.
 fn write_in_place(target: &Path, bytes: &[u8]) -> Result<()> {
+    let mut file = OpenOptions::new().write(true).open(target)?; // before anything is made or lost
     let old = fs::read(target)?;
     let name = target.file_name().context("bad path")?.to_string_lossy();
     let backup = [target.parent().map(Path::to_path_buf), Some(std::env::temp_dir())].into_iter().flatten().find_map(|dir| {
         let (p, f) = create_beside(&dir, |n| format!(".{name}.before-save{}-{n}", std::process::id())).ok()?;
         fill(f, &old, None).inspect_err(|_| drop(fs::remove_file(&p))).ok().map(|_| p)
     }).context("there is no room for a safety copy")?;
-    let put = |b: &[u8]| OpenOptions::new().write(true).truncate(true).open(target).and_then(|f| fill(f, b, None));
+    let mut put = |b: &[u8]| -> std::io::Result<()> {
+        file.set_len(0)?;
+        file.rewind()?;
+        file.write_all(b)?;
+        file.sync_all()
+    };
     if let Err(e) = put(bytes) {
         if put(&old).is_err() {
             bail!("{e}; the text from before is in {}", backup.display());
@@ -258,6 +264,16 @@ mod tests {
         doc.save().unwrap();
         assert_eq!(fs::read_to_string(&hard).unwrap(), "12x");
         assert_eq!(fs::read_dir(d.path()).unwrap().count(), 3, "safety copy left behind");
+        // Not writable, although its mode says so.
+        if cfg!(target_os = "macos") {
+            let flag = |f: &str| assert!(std::process::Command::new("/usr/bin/chflags").arg(f).arg(&hard).status().unwrap().success());
+            flag("uchg");
+            doc.buffer.type_char('3');
+            let e = format!("{:#}", doc.save().unwrap_err());
+            flag("nouchg");
+            assert!(e.contains("not permitted") && !e.contains("before"), "{e}");
+            assert_eq!(fs::read_dir(d.path()).unwrap().count(), 3, "safety copy left behind");
+        }
     }
 
     #[test]

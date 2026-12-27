@@ -12,7 +12,7 @@ mod session;
 mod tests;
 use crate::{
     clipboard::Clipboard,
-    command::{hotkey, Cmd, HINTS, MENUS},
+    command::{hotkey, Cmd, MENUS},
     editor::{
         buffer::{byte_at, col_of, pos, Move, Pos},
         document::{Disk, Document},
@@ -87,8 +87,8 @@ pub struct App {
     lookup: Option<Lookup>,
     pub completion: Option<Completion>,
     later: Option<Later>,
-    /// The file on screen, if the debugger and not the user went there.
-    led_to: Option<u64>,
+    /// The file on screen and its revision, if the debugger and not the user went there.
+    led_to: Option<(u64, u64)>,
     /// The user has done something since the program was resumed.
     touched: bool,
     /// Expression and last value.
@@ -252,7 +252,14 @@ impl App {
             Cmd::Run => self.start_run(),
             Cmd::Debug => self.start_debug(),
             Cmd::Stop => {
-                let say = self.session.stop();
+                let say = if self.session.stop() {
+                    "Stopping..."
+                } else if self.session.debugging() {
+                    self.end_debugging();
+                    "Stopped"
+                } else {
+                    "Nothing is running"
+                };
                 self.message = Some(say.into());
             }
             Cmd::StepInto => self.step(Resume::Into, Begin::Step),

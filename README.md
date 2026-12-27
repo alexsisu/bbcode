@@ -67,12 +67,14 @@ F1 shows them all. On a Mac you may need fn+F-key.
 - F5 and Shift+F5 save every open file that has a name. F5 ignores breakpoints; Shift+F5 stops at
   them or, if there are none, on the first line. While paused, both continue.
 - The watches pane opens by itself while debugging, for the variables.
-- After a whole word, Enter starts a new line even if longer suggestions are shown.
+- Enter starts a new line, even with suggestions shown, if the word is already a known one or is a
+  name you are inventing (after `def`, `class`, `as` or `for`). Tab always accepts.
 - Programs start in the script's folder, with the nearest `.venv` or `venv` above it, then
   `$VIRTUAL_ENV`, then `python3` on the PATH.
 - While your program runs in the focused output pane it gets every key except the F-keys,
   Alt+menu letters and Ctrl+Q.
-- Opening and editing a folder never runs anything in it. F4, F5, F7 and F8 do: they start the
+- Opening and editing a folder never runs anything in it. F4, F5, Shift+F5, F7 and F8
+  do: they start the
   project's own Python.
 - In tmux, Ctrl+B is taken: use File > Open files in the menu, or press it twice. Over SSH,
   paste text from other programs with your terminal's own paste key.

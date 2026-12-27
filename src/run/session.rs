@@ -94,13 +94,15 @@ impl Session {
         }
     }
 
-    /// Returns what to tell the user.
-    pub fn stop(&mut self) -> &'static str {
-        if let Some(r) = self.runner.as_mut().filter(|r| r.running()) {
-            r.stop();
-            return "Stopping...";
+    /// Ask the program to end. False if there is none; there may still be a debugger.
+    pub fn stop(&mut self) -> bool {
+        match self.runner.as_mut().filter(|r| r.running()) {
+            Some(r) => {
+                r.stop();
+                true
+            }
+            None => false,
         }
-        if self.end_debugging().is_some() { "Stopped" } else { "Nothing is running" }
     }
 
     pub fn end_debugging(&mut self) -> Option<Debugger> {

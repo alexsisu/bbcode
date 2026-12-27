@@ -17,7 +17,7 @@ impl App {
 
     pub fn layout(&self) -> Layout {
         let s = self.size;
-        let desk = Rect::new(0, 1, s.width, s.height.saturating_sub(2));
+        let desk = self.desk();
         let mut l = Layout { navigator: None, editor: None, output: None, watches: None };
         if self.zoomed {
             *match self.focus {
@@ -78,16 +78,6 @@ impl App {
         Rect::new(r.x + 2, r.y, 3, 1)
     }
 
-    pub fn hint_rects(&self) -> impl Iterator<Item = (Rect, usize)> + '_ {
-        let mut x = 1;
-        HINTS.iter().enumerate().filter_map(move |(i, (k, label, _))| {
-            let w = (k.len() + 1 + label.len()) as u16;
-            let r = Rect::new(x, self.size.height.saturating_sub(1), w, 1);
-            x += w + 2;
-            (r.right() <= self.size.width).then_some((r, i))
-        })
-    }
-
     /// Width of the line-number column.
     pub fn gutter(&self) -> u16 {
         self.files.doc().buffer.lines().len().to_string().len().max(3) as u16 + 2
@@ -104,8 +94,8 @@ impl App {
         self.layout().output.map(|r| r.inner(Margin::new(1, 1)))
     }
 
-    /// Area dialogs are laid out in: everything between the menu and status bars.
+    /// Area dialogs are laid out in: everything below the menu.
     pub fn desk(&self) -> Rect {
-        Rect::new(0, 1, self.size.width, self.size.height.saturating_sub(2))
+        Rect::new(0, 1, self.size.width, self.size.height.saturating_sub(1))
     }
 }

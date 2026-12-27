@@ -62,7 +62,7 @@ fn shows_all_panes() {
     let mut a = app(80, 24);
     a.run(Cmd::ToggleWatches);
     let s = screen(&mut a);
-    for want in ["File", "Help", "NONAME.PY", "Watches", "Output", "F10 Menu", "[■]"] {
+    for want in ["File", "Help", "NONAME.PY", "Watches", "Output", "[■]"] {
         assert!(s.contains(want), "{want} missing:\n{s}");
     }
 }
@@ -1425,4 +1425,68 @@ fn f5_runs_and_shift_f5_debugs() {
     shift_f5(&mut r);
     r.ends();
     assert!(r.a.show_watches, "the user opened it");
+}
+
+/// With the real word list: Enter once turned `import os` into `import OSError`.
+#[test]
+fn enter_leaves_finished_words_alone() {
+    let enter = |src: &str, text: &str| {
+        let mut r = Run::idle(src);
+        r.a.services = vec![Box::new(crate::services::words::Words)];
+        let n = r.a.files.doc().buffer.lines().len();
+        r.a.files.doc_mut().buffer.goto_line(n);
+        typed(&mut r.a, text);
+        let end = Instant::now() + Duration::from_millis(60);
+        while Instant::now() < end {
+            if let Ok(m) = r.rx.recv_timeout(Duration::from_millis(20)) { r.a.message(m) }
+        }
+        key(&mut r.a, KeyCode::Enter);
+        r.a.files.doc().buffer.lines()[n - 1..].join("|").trim_end_matches([' ', '|']).to_string()
+    };
+    for (src, text) in [("", "import os"), ("", "import re"), ("", "import time"), ("", "import enum"), ("", "import glob"),
+        ("", "from re"), ("df_clean = 1\ndf = 2\n", "x = df"), ("items = []\nit = 1\n", "it"), ("", "x = true"),
+        ("", "def re"), ("printer = 1\n", "import sys as pri"), ("", "else"), ("", "x = print")] {
+        assert_eq!(enter(src, text), text);
+    }
+    for (src, text, want) in [("", "retu", "return"), ("total = 1\n", "x = tot", "x = total"), ("", "x = enumer", "x = enumerate"),
+        ("a.sqrt\n", "math.sqr", "math.sqrt")] {
+        assert_eq!(enter(src, text), want);
+    }
+}
+
+#[test]
+fn stopping_early_closes_what_debugging_opened() {
+    let mut r = fake_debugger("exec cat > /dev/null");
+    assert!(r.a.show_watches);
+    r.a.run(Cmd::Stop);
+    assert!(!r.a.show_watches && !r.a.session.busy());
+    assert_eq!(r.a.message.as_deref(), Some("Stopped"));
+}
+
+#[test]
+fn typing_where_the_debugger_led_makes_it_the_users_place() {
+    for keys in ["", "# note"] {
+        let mut r = fake_debugger("exec cat > /dev/null");
+        let other = r.dir.path().join("other.py");
+        std::fs::write(&other, "def f():\n    pass\n").unwrap();
+        let ask = r.stop_event();
+        let frame = serde_json::json!({"id": 1, "name": "f", "line": 2, "source": {"path": other}});
+        r.a.message(Msg::Dap(r.a.session.id(), serde_json::json!({"type": "response", "request_seq": ask, "success": true, "body": {"stackFrames": [frame]}})));
+        assert_eq!(r.a.files.doc().name(), "other.py");
+        key(&mut r.a, KeyCode::F(5));
+        typed(&mut r.a, keys);
+        r.a.message(Msg::DapClosed(r.a.session.id()));
+        assert_eq!(r.a.files.doc().name(), if keys.is_empty() { "prog.py" } else { "other.py" });
+    }
+}
+
+#[test]
+fn messages_show_only_while_there_is_one() {
+    let mut a = app(80, 24);
+    let last = |a: &mut App| screen(a).lines().last().unwrap().to_string();
+    assert!(last(&mut a).contains('└') && !last(&mut a).contains("F1"));
+    a.message = Some("Saved it".into());
+    assert!(last(&mut a).contains(" Saved it"));
+    key(&mut a, KeyCode::Right);
+    assert!(last(&mut a).contains('└'));
 }

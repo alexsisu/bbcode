@@ -158,8 +158,8 @@ impl App {
         if !self.open_path(&path) {
             return;
         }
-        let now = self.files.doc().id;
-        self.led_to = if now == before { led } else { Some(now) };
+        let now = (self.files.doc().id, self.files.doc().buffer.revision());
+        self.led_to = if now.0 == before { led } else { Some(now) };
         self.files.doc_mut().buffer.goto_line(at.line + 1);
         self.follow = true;
         if typing {
@@ -172,8 +172,8 @@ impl App {
         self.later = None;
         let Some(d) = self.session.end_debugging() else { return };
         self.return_watches();
-        // If stepping has led to this file, come back. If the user went here, stay.
-        let led = self.led_to.take() == Some(self.files.doc().id);
+        // If stepping has led to this file, come back. If the user went here or typed here, stay.
+        let led = self.led_to.take() == Some((self.files.doc().id, self.files.doc().buffer.revision()));
         if led && self.files.doc().path.as_ref() != Some(&d.script) {
             if self.covered() {
                 self.later = Some(Later { doc: self.files.doc().id, to: Some(d.script.clone()) });

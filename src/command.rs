@@ -24,13 +24,14 @@ impl Cmd {
         use Cmd::*;
         let mods = k.modifiers & (KeyModifiers::ALT | KeyModifiers::CONTROL | KeyModifiers::SHIFT);
         Some(match (mods, k.code) {
-            (KeyModifiers::NONE, KeyCode::F(n)) => match n {
+            (KeyModifiers::NONE, KeyCode::F(n @ 1..=12)) => match n {
                 1 => Keys, 2 => Save, 3 => Open, 4 => RunToCursor, 5 => Run, 6 => NextPane,
                 12 => Definition, 7 => StepInto, 8 => StepOver, 9 => ToggleBreakpoint, 10 => Menu,
                 _ => return None,
             },
             (KeyModifiers::CONTROL, KeyCode::F(2)) => Stop,
-            (KeyModifiers::SHIFT, KeyCode::F(5)) => Debug,
+            // Apple's Terminal is said to send F13 for Shift+F5.
+            (KeyModifiers::SHIFT, KeyCode::F(5)) | (KeyModifiers::NONE, KeyCode::F(13)) => Debug,
             (KeyModifiers::SHIFT, KeyCode::F(8)) => StepOut,
             (KeyModifiers::CONTROL, KeyCode::F(7)) => AddWatch,
             (KeyModifiers::ALT, KeyCode::F(3)) => Close,
@@ -131,18 +132,6 @@ pub const MENUS: &[Menu] = &[
         item("&Keys", "F1", Cmd::Keys),
         item("&About", "", Cmd::About),
     ]},
-];
-
-/// Bottom-line hints; clickable.
-pub const HINTS: &[(&str, &str, Cmd)] = &[
-    ("F1", "Help", Cmd::Keys),
-    ("F2", "Save", Cmd::Save),
-    ("F3", "Open", Cmd::Open),
-    ("F5", "Run", Cmd::Run),
-    ("F6", "Pane", Cmd::NextPane),
-    ("F8", "Step", Cmd::StepOver),
-    ("F9", "Break", Cmd::ToggleBreakpoint),
-    ("F10", "Menu", Cmd::Menu),
 ];
 
 pub fn hotkey(label: &str) -> Option<char> {

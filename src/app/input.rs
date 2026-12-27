@@ -32,9 +32,11 @@ impl App {
             self.quit |= exit && self.files.unsaved(&[]).is_none() && !self.session.busy();
             return;
         }
-        if !matches!(&ev, Event::Mouse(m) if !matches!(m.kind, MouseEventKind::Down(_))) {
-            self.touched = true;
-        }
+        self.touched |= match &ev {
+            Event::Key(_) | Event::Paste(_) => true,
+            Event::Mouse(m) => matches!(m.kind, MouseEventKind::Down(_)),
+            _ => false,
+        };
         match ev {
             Event::Resize(w, h) => {
                 self.size = Rect::new(0, 0, w, h);
@@ -277,7 +279,7 @@ impl App {
                 self.completion = None;
                 match hit {
                     Some((pane, r)) => self.pane_click(pane, r, at),
-                    None => self.hint_click(at),
+                    None => {}
                 }
             }
             _ => {}
@@ -350,16 +352,6 @@ impl App {
                     self.visit(path, line);
                 }
             }
-        }
-    }
-
-    fn hint_click(&mut self, at: Position) {
-        if self.message.take().is_some() {
-            return; // the hints were covered; the first click reveals them
-        }
-        let cmd = self.hint_rects().find(|(r, _)| r.contains(at)).map(|(_, i)| HINTS[i].2);
-        if let Some(cmd) = cmd {
-            self.run(cmd);
         }
     }
 }

@@ -14,8 +14,6 @@ pub struct Completion {
     pub selected: usize,
     /// The user has moved in the list.
     moved: bool,
-    /// What has been typed is a whole word already.
-    whole: bool,
 }
 
 /// A definition being looked for, and where the user was when asking.
@@ -48,7 +46,6 @@ impl Completion {
             let l = &self.items[i].1.label;
             (!l.starts_with(&self.prefix), l.starts_with('_') && !p.starts_with('_'))
         });
-        self.whole = self.items.iter().any(|(_, i)| i.label == self.prefix);
         self.shown = shown;
         self.selected = 0;
         self.moved = false;
@@ -120,7 +117,7 @@ impl App {
         }
         let id = self.ask(Request::Complete);
         self.completion =
-            Some(Completion { id, doc: self.files.doc().id, start, prefix, items: vec![], shown: vec![], selected: 0, moved: false, whole: false });
+            Some(Completion { id, doc: self.files.doc().id, start, prefix, items: vec![], shown: vec![], selected: 0, moved: false });
     }
 
     pub(super) fn definition(&mut self) {
@@ -200,11 +197,30 @@ impl App {
         self.live().is_some()
     }
 
+    /// Whether Enter means the suggestion and not the end of the line. It must never change
+    /// something that may be finished; Tab, or choosing with the arrows, always accepts.
+    fn enter_finishes(&self) -> bool {
+        let Some(p) = &self.completion else { return false };
+        if p.moved {
+            return true;
+        }
+        let Some(&first) = p.shown.get(p.selected) else { return false };
+        let buf = &self.files.doc().buffer;
+        let words = |l: &str| l.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| *w == p.prefix).count();
+        let known = p.items.iter().any(|(_, i)| i.label == p.prefix)
+            || buf.lines().iter().map(|l| words(l)).sum::<usize>() > 1; // one is the word itself
+        // A name being invented here is nobody else's.
+        let before = buf.lines()[p.start.line][..p.start.col].split_whitespace().next_back();
+        let new = matches!(before, Some("def" | "class" | "as" | "for"));
+        !known && !new && p.items[first].1.label.starts_with(&p.prefix)
+    }
+
     /// Keys the popup takes for itself; all others go on to the editor.
     pub(super) fn completion_key(&mut self, k: KeyEvent) -> bool {
         if !self.completing() {
             return false;
         }
+        let finishes = self.enter_finishes();
         let Some(p) = &mut self.completion else { return false };
         let last = p.shown.len() - 1;
         let step = match k.code {
@@ -216,8 +232,7 @@ impl App {
                 self.accept(None);
                 return true;
             }
-            // After a whole word Enter ends the line, unless a suggestion was chosen.
-            KeyCode::Enter if k.modifiers.is_empty() && (p.moved || !p.whole) => {
+            KeyCode::Enter if k.modifiers.is_empty() && finishes => {
                 self.accept(None);
                 return true;
             }

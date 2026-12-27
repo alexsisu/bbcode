@@ -5,7 +5,7 @@ mod panes;
 
 use crate::{
     app::{App, Form, Pane, MIN_SIZE},
-    command::{HINTS, MENUS},
+    command::MENUS,
     picker::Picker,
     theme::Theme,
     editor::{
@@ -51,7 +51,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         completion(buf, app);
     }
     menu_bar(buf, app);
-    status_bar(buf, app);
+    message(buf, app);
     if let Some((m, i)) = app.menu() {
         drop_down(buf, app, m, i);
     }
@@ -115,20 +115,12 @@ fn menu_bar(buf: &mut Buffer, app: &App) {
     }
 }
 
-fn status_bar(buf: &mut Buffer, app: &App) {
+/// The last message, over the frame at the bottom while there is one.
+fn message(buf: &mut Buffer, app: &App) {
+    let Some(m) = &app.message else { return };
     let r = Rect::new(0, app.size.height - 1, app.size.width, 1);
-    let t = &app.theme;
-    let base = t.bar;
-    let text = app.message.as_deref().map(|m| format!(" {m}")).unwrap_or_default();
     Clear.render(r, buf);
-    Paragraph::new(text).style(base).render(r, buf);
-    if app.message.is_none() {
-        for (r, i) in app.hint_rects() {
-            let (key, label, _) = HINTS[i];
-            buf.set_string(r.x, r.y, key, t.bar_key);
-            buf.set_string(r.x + key.len() as u16 + 1, r.y, label, base);
-        }
-    }
+    Paragraph::new(format!(" {m}")).style(app.theme.bar).render(r, buf);
 }
 
 /// Darken what lies under a floating box, two columns right and one row down.
