@@ -11,8 +11,8 @@ const BUILTINS: &str = "abs all any ascii bin bool breakpoint bytearray bytes ca
     input int isinstance issubclass iter len list locals map max memoryview min next object oct open ord pow print \
     property range repr reversed round set setattr slice sorted staticmethod str sum super tuple type vars zip \
     ArithmeticError AssertionError AttributeError Exception FileNotFoundError ImportError IndexError KeyError \
-    KeyboardInterrupt NameError NotImplementedError OSError PermissionError RuntimeError StopIteration SystemExit \
-    TimeoutError TypeError ValueError ZeroDivisionError __file__ __init__ __main__ __name__ self";
+    KeyboardInterrupt NameError NotImplemented NotImplementedError OSError PermissionError RuntimeError StopIteration \
+    SystemExit TimeoutError TypeError ValueError ZeroDivisionError __file__ __init__ __main__ __name__ exit quit self";
 
 pub struct Words;
 

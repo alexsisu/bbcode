@@ -5,8 +5,10 @@ Reviewed: commit 9b8fac9, about 7,100 lines of Rust. Two reviews were made separ
 
 **Update, 26 December:** the whole plan is done. A second, independent review (by Codex) then
 showed that four of the 17 fixes (6, 10, 15 and 16) had gaps, and found 15 more faults, the worst
-being that typing could start a project's own Python. All of those are fixed as well; the tests
-under "found by an independent review" in `src/app/tests.rs` hold them down. File and line
+being that typing could start a project's own Python. Those were fixed, and a second round by both
+reviewers on 27 December found gaps in some of the fixes. What they could reproduce is fixed too,
+except what the README lists under "Good to know". The tests under "found by an independent review"
+and "found by the second round of reviews" in `src/app/tests.rs` hold this down. File and line
 references are to the reviewed commit, so they no longer match.
 
 How sure each point is: **[test]** a failing test shows it; **[code]** read in the code only.

@@ -4,6 +4,7 @@ use crate::editor::document::{Disk, Document};
 use anyhow::{bail, Result};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
@@ -20,7 +21,8 @@ pub struct Workspace {
 
 /// Two names can lead to one file.
 fn same_file(a: &Path, b: &Path) -> bool {
-    a == b || a.canonicalize().ok().zip(b.canonicalize().ok()).is_some_and(|(a, b)| a == b)
+    let file = |p: &Path| p.metadata().ok().map(|m| (m.dev(), m.ino()));
+    a == b || file(a).zip(file(b)).is_some_and(|(a, b)| a == b)
 }
 
 impl Workspace {

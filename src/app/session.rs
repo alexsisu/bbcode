@@ -31,11 +31,12 @@ impl App {
         if self.files.doc().buffer.modified() || !on_disk {
             return self.save(Some(then));
         }
-        if !self.reload_if_changed() {
-            return; // running it would run something else than what is on screen
-        }
         if let Err(e) = self.files.save_others() {
             return self.fail(e);
+        }
+        // After the others: one of them may be this very file under another name.
+        if !self.reload_if_changed() {
+            return; // running it would run something else than what is on screen
         }
         self.proceed(then);
     }
@@ -44,7 +45,7 @@ impl App {
     pub(super) fn before_run(&mut self) {
         self.error_mark = None;
         self.message = None;
-        self.later = None;
+        self.later = false;
         self.lookup = None; // the user has moved on
         self.led_to = None;
     }

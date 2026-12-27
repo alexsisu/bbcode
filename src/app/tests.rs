@@ -963,14 +963,14 @@ fn debugger_waits_for_open_dialogs() {
     assert_eq!(r.a.message.as_deref(), Some("Stopped in helper.py, line 2"));
     key(&mut r.a, KeyCode::Esc);
     assert_eq!((r.a.files.doc().name().as_str(), r.a.exec_line()), ("helper.py", Some(1)));
-    // The same on the way back, when the program ends.
+    // When the program ends under a dialog, the user stays with what it is about.
     r.a.run(Cmd::GotoLine);
     r.a.run(Cmd::Run);
     r.a.run(Cmd::GotoLine);
     r.until("exit", |a, _| a.session.debugger().is_none());
     assert_eq!(r.a.files.doc().name(), "helper.py");
     key(&mut r.a, KeyCode::Esc);
-    assert_eq!(r.a.files.doc().name(), "prog.py");
+    assert_eq!(r.a.files.doc().name(), "helper.py");
 }
 
 #[test]
@@ -1436,15 +1436,14 @@ fn enter_leaves_finished_words_alone() {
         let n = r.a.files.doc().buffer.lines().len();
         r.a.files.doc_mut().buffer.goto_line(n);
         typed(&mut r.a, text);
-        let end = Instant::now() + Duration::from_millis(60);
-        while Instant::now() < end {
-            if let Ok(m) = r.rx.recv_timeout(Duration::from_millis(20)) { r.a.message(m) }
-        }
+        r.answered();
         key(&mut r.a, KeyCode::Enter);
         r.a.files.doc().buffer.lines()[n - 1..].join("|").trim_end_matches([' ', '|']).to_string()
     };
     for (src, text) in [("", "import os"), ("", "import re"), ("", "import time"), ("", "import enum"), ("", "import glob"),
         ("", "from re"), ("df_clean = 1\ndf = 2\n", "x = df"), ("items = []\nit = 1\n", "it"), ("", "x = true"),
+        ("result = 1\n", "import re"), ("import pathlib\n", "from os import path"), ("# systems\n", "import sys"),
+        ("json_data = 1\n", "    import json"), ("", "return NotImplemented"), ("exit_code = 0\n", "exit"),
         ("", "def re"), ("printer = 1\n", "import sys as pri"), ("", "else"), ("", "x = print")] {
         assert_eq!(enter(src, text), text);
     }
@@ -1489,4 +1488,178 @@ fn messages_show_only_while_there_is_one() {
     assert!(last(&mut a).contains(" Saved it"));
     key(&mut a, KeyCode::Right);
     assert!(last(&mut a).contains('└'));
+}
+
+// ---- found by the second round of reviews ----
+
+impl Run {
+    /// Wait until the services have said what they know about the word at the cursor.
+    fn answered(&mut self) {
+        while self.a.completion.is_some() {
+            let want = self.a.requests;
+            let m = self.rx.recv_timeout(Duration::from_secs(5)).expect("an answer");
+            let done = matches!(&m, Msg::Answer { id, .. } if *id == want);
+            self.a.message(m);
+            if done { return }
+        }
+    }
+    /// The debugger stops at a line of a file.
+    fn stops_in(&mut self, name: &str, line: i64) {
+        let ask = self.stop_event();
+        let frame = serde_json::json!({"id": 1, "name": "f", "line": line, "source": {"path": self.dir.path().join(name)}});
+        self.a.message(Msg::Dap(self.a.session.id(), serde_json::json!({"type": "response", "request_seq": ask, "success": true, "body": {"stackFrames": [frame]}})));
+    }
+    fn text(&self) -> String { self.a.files.doc().buffer.text() }
+}
+
+#[test]
+fn prose_is_not_completed() {
+    for (name, text) in [("notes.md", "Ask the user"), ("notes.txt", "the user"), ("doc.py", "\"\"\"Ask the user"), ("doc.py", "'''\nthe user")] {
+        let mut r = Run::idle("");
+        let p = r.dir.path().join(name);
+        std::fs::write(&p, "user_id\n").unwrap();
+        r.a.open_path(&p);
+        r.a.services = vec![Box::new(crate::services::words::Words)];
+        r.a.files.doc_mut().buffer.goto_line(2);
+        typed(&mut r.a, text);
+        r.answered();
+        key(&mut r.a, KeyCode::Enter);
+        assert_eq!(r.text().trim_end(), format!("user_id\n{text}"), "{name}");
+        typed(&mut r.a, "use");
+        r.a.run(Cmd::Complete);
+        r.offers("user_id"); // when asked
+    }
+}
+
+#[test]
+fn a_stop_does_not_take_the_keys_of_someone_typing() {
+    // In another file.
+    let mut r = fake_debugger("exec cat > /dev/null");
+    std::fs::write(r.dir.path().join("other.py"), "two = 2\n").unwrap();
+    r.stops_in("prog.py", 1);
+    key(&mut r.a, KeyCode::F(5));
+    let other = r.dir.path().join("other.py");
+    r.a.open_path(&other);
+    typed(&mut r.a, "#");
+    r.stops_in("prog.py", 2);
+    typed(&mut r.a, "b");
+    assert_eq!((r.a.files.doc().name().as_str(), r.text().as_str()), ("other.py", "#btwo = 2\n"));
+    r.a.run(Cmd::GotoError);
+    assert_eq!((r.a.files.doc().name().as_str(), r.a.exec_line()), ("prog.py", Some(1)));
+    // In the same file.
+    key(&mut r.a, KeyCode::F(5));
+    r.a.files.doc_mut().buffer.goto_line(1);
+    typed(&mut r.a, "a");
+    r.stops_in("prog.py", 2);
+    assert!(r.a.message.as_ref().unwrap().contains("Ctrl+E"), "{:?}", r.a.message);
+    typed(&mut r.a, "b");
+    assert_eq!(r.text(), "abx = 1\ny = 2\n");
+    // Stepping on is following again.
+    key(&mut r.a, KeyCode::F(8));
+    r.stops_in("other.py", 1);
+    assert_eq!(r.a.files.doc().name(), "other.py");
+}
+
+#[test]
+fn a_dialog_open_at_the_end_keeps_its_file() {
+    for close_first in [true, false] {
+        let mut r = fake_debugger("exec cat > /dev/null");
+        let id = r.a.session.id();
+        r.a.message(Msg::Dap(id, serde_json::json!({"type": "request", "command": "runInTerminal", "seq": 50, "arguments": {"args": ["/usr/bin/true"]}})));
+        std::fs::write(r.dir.path().join("other.py"), "x = 123\n").unwrap();
+        r.stops_in("other.py", 1);
+        key(&mut r.a, KeyCode::F(5));
+        r.a.run(Cmd::GotoLine);
+        if close_first { r.a.message(Msg::DapClosed(id)); }
+        r.ends();
+        if !close_first { r.a.message(Msg::DapClosed(id)); }
+        key(&mut r.a, KeyCode::Esc);
+        assert_eq!(r.a.files.doc().name(), "other.py", "{close_first}");
+    }
+}
+
+#[test]
+fn two_names_of_one_file_are_one_document() {
+    let mut r = Run::idle("print('OLD')\n");
+    let (a, b) = (r.dir.path().join("prog.py"), r.dir.path().join("alias.py"));
+    std::fs::hard_link(&a, &b).unwrap();
+    r.a.open_path(&b);
+    assert_eq!((r.a.files.doc().name().as_str(), r.a.files.others().len()), ("prog.py", 0));
+    // Linked only after both were opened: the run shows what it runs.
+    let c = r.dir.path().join("later.py");
+    std::fs::write(&c, "").unwrap();
+    r.a.open_path(&c);
+    std::fs::remove_file(&c).unwrap();
+    std::fs::hard_link(&a, &c).unwrap();
+    r.a.reload_if_changed();
+    ctrl(&mut r.a, 'a');
+    r.a.event(Event::Paste("print('NEW')\n".into()));
+    let first = r.a.files.others()[0].id;
+    r.a.bring(first);
+    key(&mut r.a, KeyCode::F(5));
+    assert!(r.ends().contains("NEW") && r.text().contains("NEW"), "{}", r.text());
+}
+
+#[test]
+fn stop_cancels_what_waits_for_the_download() {
+    let mut r = Run::idle("x = 1\n");
+    r.a.debugpy = None;
+    r.a.installing = Some(&crate::packages::DEBUGPY);
+    r.a.after_install = Some((r.a.asked(), crate::run::debugger::Begin::Step));
+    r.a.run(Cmd::Stop);
+    r.a.message(Msg::Installed("debugpy-1.8.21", Ok("/nowhere".into())));
+    assert!(!r.a.session.debugging());
+}
+
+#[test]
+fn looking_at_the_same_frame_evaluates_nothing() {
+    let Some(mut r) = debug("xs = [1, 2, 3]\nprint(xs)\n") else { return };
+    r.a.run(Cmd::AddWatch);
+    typed(&mut r.a, "xs.pop()\n");
+    r.a.toggle_breakpoint(1);
+    r.a.run(Cmd::Debug);
+    r.side_shows("xs.pop() = 3");
+    r.select_side("<module> :2");
+    key(&mut r.a, KeyCode::Enter);
+    key(&mut r.a, KeyCode::F(5));
+    assert!(r.ends().contains("[1, 2]"));
+}
+
+#[test]
+fn find_does_not_hide_that_it_found_nothing() {
+    for cmd in [Cmd::Find, Cmd::Replace] {
+        let mut r = Run::idle("x = 1\n");
+        r.a.run(cmd);
+        typed(&mut r.a, "xyz");
+        key(&mut r.a, KeyCode::Enter);
+        for (w, h) in [(80, 24), (60, 24), (40, 12)] {
+            r.a.event(Event::Resize(w, h));
+            let s = screen(&mut r.a);
+            assert!(s.contains("Not found: xyz") && s.contains("Cancel"), "{w}: {s}");
+        }
+    }
+}
+
+#[test]
+fn a_suggestion_nobody_can_see_is_not_accepted() {
+    let mut r = Run::idle("");
+    r.a.services = vec![Box::new(Silent)];
+    typed(&mut r.a, "cu");
+    let items = vec![Item { label: "customer".into(), kind: "word".into() }];
+    r.a.message(Msg::Answer { id: r.a.requests, rank: 0, answer: Answer::Items(items) });
+    assert!(r.a.completing());
+    r.a.zoomed = true;
+    r.a.focus = Pane::Output; // the editor is not on screen
+    assert!(r.a.popup_rect().is_none() && !r.a.completing());
+}
+
+#[test]
+fn a_debugger_that_stops_reading_is_given_up() {
+    let mut r = fake_debugger("exec sleep 30 <&-");
+    let end = Instant::now() + Duration::from_secs(5);
+    while r.a.session.debugging() {
+        assert!(Instant::now() < end, "still waiting for it");
+        r.a.message(Msg::Dap(r.a.session.id(), serde_json::json!({"type": "event", "event": "initialized"})));
+        if let Ok(m) = r.rx.recv_timeout(Duration::from_millis(50)) { r.a.message(m) }
+    }
 }

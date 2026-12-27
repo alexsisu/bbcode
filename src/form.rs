@@ -295,7 +295,7 @@ impl<K> Form<K> {
         let h = (fixed + files_h).min(area.height);
         let x = area.x + (area.width - w) / 2;
         let y = if self.low {
-            area.bottom() - h
+            (area.bottom() - h).saturating_sub(1).max(area.y) // messages are on the last row
         } else {
             area.y + (area.height - h) / 2
         };

@@ -51,7 +51,6 @@ pub fn draw(f: &mut Frame, app: &App) {
         completion(buf, app);
     }
     menu_bar(buf, app);
-    message(buf, app);
     if let Some((m, i)) = app.menu() {
         drop_down(buf, app, m, i);
     }
@@ -60,6 +59,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     } else if let Some(form) = app.form() {
         cursor = dialog(buf, app.desk(), form, &app.theme);
     }
+    message(f.buffer_mut(), app); // over everything: a dialog may be why there is one
     if let Some(p) = cursor {
         f.set_cursor_position(p);
     }

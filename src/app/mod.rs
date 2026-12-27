@@ -49,7 +49,6 @@ use std::{
 
 pub use overlay::Overlay;
 use assist::{Completion, Lookup};
-use debug::Later;
 use dialogs::Asked;
 pub use dialogs::{Form, FormKind, Pick, Then};
 pub use layout::MIN_SIZE;
@@ -86,7 +85,10 @@ pub struct App {
     requests: u64,
     lookup: Option<Lookup>,
     pub completion: Option<Completion>,
-    later: Option<Later>,
+    /// Show where the program stopped once nothing is open over the panes.
+    later: bool,
+    /// The file on screen and its revision when the program was last resumed.
+    resumed_at: (u64, u64),
     /// The file on screen and its revision, if the debugger and not the user went there.
     led_to: Option<(u64, u64)>,
     /// The user has done something since the program was resumed.
@@ -120,7 +122,7 @@ impl App {
             tree: Tree::new(root), show_navigator: false, search_files: None, searches: 0, highlight: Highlighter::new()?, clipboard,
             session: Session::default(), debugpy: DEBUGPY.installed(), installing: None, services: vec![], requests: 0, lookup: None,
             completion: None, after_install: None,
-            later: None, led_to: None, touched: false, watches: vec![], side_row: 0, side_scroll: 0,
+            later: false, resumed_at: (0, 0), led_to: None, touched: false, watches: vec![], side_row: 0, side_scroll: 0,
             error_mark: None, tx,
             search: Default::default(), follow: true, last_click: None, selecting: false, quit: false,
         })
@@ -257,6 +259,8 @@ impl App {
                 } else if self.session.debugging() {
                     self.end_debugging();
                     "Stopped"
+                } else if self.after_install.take().is_some() {
+                    "The program will not start after the download"
                 } else {
                     "Nothing is running"
                 };
@@ -273,7 +277,10 @@ impl App {
             }
             Cmd::RunToCursor => self.run_to_cursor(),
             Cmd::Pause => match self.session.debugger_mut().filter(|d| !d.stopped) {
-                Some(d) => d.pause(),
+                Some(d) => {
+                    d.pause();
+                    self.follow_program();
+                }
                 None => self.message = Some("Nothing is running under the debugger (start it with F7 or F8)".into()),
             },
             Cmd::ToggleBreakpoint => {
@@ -293,6 +300,7 @@ impl App {
                 f.fields.push(("Expression", Input::new(word.unwrap_or_default())));
                 self.show_form(f);
             }
+            Cmd::GotoError if self.session.paused() => self.show_place(),
             Cmd::GotoError => match self.session.error().cloned() {
                 Some(e) => self.visit(e.path, e.line),
                 None => self.message = Some("The last run had no error".into()),
@@ -396,16 +404,16 @@ const KEYS: &[&str] = &[
     "Shift+F8  Step out  ^U  Add watch",
     "F4  To cursor       F9  Breakpoint",
     "F6  Next pane       F10 Menu",
-    "^S  Save            ^Q  Exit",
-    "",
+    "^S  Save            ^N  New",
+    "^Q  Exit            Alt+F3  Close",
     "^Z ^Y  Undo, redo   ^X ^C ^V  Clipboard",
     "^F ^L  Find, next   ^K  Replace",
     "^R  Find file       ^B  Open files",
     "^T  Files pane      ^W  Watches pane",
-    "^D  Go to definition",
+    "^D  Definition      ^Space  Suggest",
     "Enter or Tab accepts a suggestion, Esc does not",
     "^G  Go to line      Shift+arrows  Select",
-    "^F2 Stop program    ^E  Go to error",
+    "^F2 Stop program    ^E  Go to error or stop",
     "",
     "On a Mac you may need fn+F-key.",
 ];

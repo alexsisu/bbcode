@@ -111,13 +111,25 @@ impl App {
             self.prepare(); // colours of what was just typed
             let line = &self.files.doc().buffer.lines()[c.line][..c.col];
             let prose = matches!(self.files.doc().colors.kind(c.line, c.col.saturating_sub(1)), Kind::Comment | Kind::String);
-            if prose || in_quotes(line) {
+            if prose || in_quotes(line) || self.in_prose() {
                 return;
             }
         }
         let id = self.ask(Request::Complete);
         self.completion =
             Some(Completion { id, doc: self.files.doc().id, start, prefix, items: vec![], shown: vec![], selected: 0, moved: false });
+    }
+
+    /// In a file that is not Python, or in a docstring, closed or not.
+    fn in_prose(&self) -> bool {
+        let doc = self.files.doc();
+        let c = doc.buffer.cursor;
+        let python = |e: &std::ffi::OsStr| ["py", "pyi", "pyw"].iter().any(|x| e.eq_ignore_ascii_case(x));
+        let inside = |quotes: &str| {
+            let above: usize = doc.buffer.lines()[..c.line].iter().map(|l| l.matches(quotes).count()).sum();
+            (above + doc.buffer.lines()[c.line][..c.col].matches(quotes).count()) % 2 == 1
+        };
+        doc.path.as_ref().and_then(|p| p.extension()).is_some_and(|e| !python(e)) || inside("\"\"\"") || inside("'''")
     }
 
     pub(super) fn definition(&mut self) {
@@ -194,7 +206,7 @@ impl App {
 
     /// Whether there is a popup on screen.
     pub(super) fn completing(&self) -> bool {
-        self.live().is_some()
+        self.popup_rect().is_some()
     }
 
     /// Whether Enter means the suggestion and not the end of the line. It must never change
@@ -206,6 +218,11 @@ impl App {
         }
         let Some(&first) = p.shown.get(p.selected) else { return false };
         let buf = &self.files.doc().buffer;
+        // Nobody here knows every module there is.
+        let line = buf.lines()[p.start.line].trim_start();
+        if line.starts_with("import ") || line.starts_with("from ") {
+            return false;
+        }
         let words = |l: &str| l.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| *w == p.prefix).count();
         let known = p.items.iter().any(|(_, i)| i.label == p.prefix)
             || buf.lines().iter().map(|l| words(l)).sum::<usize>() > 1; // one is the word itself
@@ -220,7 +237,7 @@ impl App {
         if !self.completing() {
             return false;
         }
-        let finishes = self.enter_finishes();
+        let finishes = k.code == KeyCode::Enter && self.enter_finishes();
         let Some(p) = &mut self.completion else { return false };
         let last = p.shown.len() - 1;
         let step = match k.code {

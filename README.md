@@ -24,7 +24,8 @@ program's output, and a real debugger.
 - **Find any file with Ctrl+R**, by typing a few letters of its name. Or browse with Ctrl+T.
 - **Complete as you type**, and jump to definitions with Ctrl+D.
 - **Pick up your `.venv`** without being told.
-- **Keep your work safe.** Files are saved in one step, and unsaved changes survive a crash.
+- **Keep your work safe.** A failed save does not cost you the old text, and if BBCode crashes or is
+  told to quit, unsaved changes are put in a file of their own.
 - **Be extended in any language.** A completion service is any program that reads and writes JSON
   lines. [The whole recipe fits on a page.](docs/extending.md)
 
@@ -49,7 +50,7 @@ them, and only after asking, and are checked against known checksums. They go to
 
 ## Keys
 
-F1 shows them all. On a Mac you may need fn+F-key.
+F1 shows the main ones, the menus the rest. On a Mac you may need fn+F-key.
 
 | Run and debug | | Get around | | Edit | |
 |---|---|---|---|---|---|
@@ -67,18 +68,24 @@ F1 shows them all. On a Mac you may need fn+F-key.
 - F5 and Shift+F5 save every open file that has a name. F5 ignores breakpoints; Shift+F5 stops at
   them or, if there are none, on the first line. While paused, both continue.
 - The watches pane opens by itself while debugging, for the variables.
-- Enter starts a new line, even with suggestions shown, if the word is already a known one or is a
-  name you are inventing (after `def`, `class`, `as` or `for`). Tab always accepts.
+- If you are typing when the program stops, you stay where you are; Ctrl+E goes to the stop.
+- Enter starts a new line, even with suggestions shown, on `import` lines, after a word that is
+  already known, and after a name you are inventing (after `def`, `class`, `as` or `for`). A new name
+  that begins like a known one is completed: press Esc first. Tab always accepts.
+- In text files and docstrings, suggestions come only when you ask with Ctrl+Space.
 - Programs start in the script's folder, with the nearest `.venv` or `venv` above it, then
   `$VIRTUAL_ENV`, then `python3` on the PATH.
 - While your program runs in the focused output pane it gets every key except the F-keys,
   Alt+menu letters and Ctrl+Q.
-- Opening and editing a folder never runs anything in it. F4, F5, Shift+F5, F7 and F8
-  do: they start the
-  project's own Python.
+- Opening and editing a folder does not start the Python in it; F4, F5, Shift+F5, F7 and F8 do.
+  Suggestions use the first Python on your PATH, so an environment you have activated is trusted,
+  and so are the services in your settings.
+- A program that ends normally may leave others running that it started, as in a shell. Ctrl+F2
+  stops them only while it runs.
 - In tmux, Ctrl+B is taken: use File > Open files in the menu, or press it twice. Over SSH,
   paste text from other programs with your terminal's own paste key.
-- After a crash or a kill, unsaved work is in `<file>.recovered1` beside the original.
+- After a crash, a closed terminal or a plain `kill`, unsaved work is in `<file>.recovered1` beside
+  the original. Nothing can be saved after a power cut or `kill -9`.
 - Settings are in `~/.config/bbcode/config.toml`.
 
 </details>

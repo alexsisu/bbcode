@@ -1,6 +1,7 @@
 //! Private copies of Python packages the IDE uses, fetched from PyPI only after asking.
 use crate::msg::Msg;
 use anyhow::{bail, Context, Result};
+use std::os::unix::fs::DirBuilderExt;
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -70,7 +71,7 @@ impl Package {
         fs::create_dir_all(parent)?;
         let work = (0..100)
             .map(|n| parent.join(format!("download-{}-{}-{n}", self.folder, std::process::id())))
-            .find(|d| fs::create_dir(d).is_ok())
+            .find(|d| fs::DirBuilder::new().mode(0o700).create(d).is_ok())
             .context("cannot create a folder for the download")?;
         let done = self.fetch_in(&work, home, pythons, index);
         let _ = fs::remove_dir_all(&work);

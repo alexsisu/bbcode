@@ -184,8 +184,8 @@ impl Debugger {
         v["seq"] = json!(self.seq);
         let body = v.to_string();
         let message = format!("Content-Length: {}\r\n\r\n{body}", body.len()).into_bytes();
-        if let Err(TrySendError::Full(_)) = self.out.try_send(message) {
-            self.stuck = true;
+        if let Err(e) = self.out.try_send(message) {
+            self.stuck |= matches!(e, TrySendError::Full(_)); // or it has stopped reading
             let _ = self.adapter.kill(); // which the reader thread reports
         }
     }
