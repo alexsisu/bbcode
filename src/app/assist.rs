@@ -12,8 +12,10 @@ pub struct Completion {
     items: Vec<(usize, Item)>,
     pub shown: Vec<usize>,
     pub selected: usize,
-    /// The user has moved in the list, so Enter means "this one".
+    /// The user has moved in the list.
     moved: bool,
+    /// What has been typed is a whole word already.
+    whole: bool,
 }
 
 /// A definition being looked for, and where the user was when asking.
@@ -46,6 +48,7 @@ impl Completion {
             let l = &self.items[i].1.label;
             (!l.starts_with(&self.prefix), l.starts_with('_') && !p.starts_with('_'))
         });
+        self.whole = self.items.iter().any(|(_, i)| i.label == self.prefix);
         self.shown = shown;
         self.selected = 0;
         self.moved = false;
@@ -117,7 +120,7 @@ impl App {
         }
         let id = self.ask(Request::Complete);
         self.completion =
-            Some(Completion { id, doc: self.files.doc().id, start, prefix, items: vec![], shown: vec![], selected: 0, moved: false });
+            Some(Completion { id, doc: self.files.doc().id, start, prefix, items: vec![], shown: vec![], selected: 0, moved: false, whole: false });
     }
 
     pub(super) fn definition(&mut self) {
@@ -213,8 +216,8 @@ impl App {
                 self.accept(None);
                 return true;
             }
-            // Enter still ends the line, unless a suggestion was chosen.
-            KeyCode::Enter if p.moved => {
+            // After a whole word Enter ends the line, unless a suggestion was chosen.
+            KeyCode::Enter if k.modifiers.is_empty() && (p.moved || !p.whole) => {
                 self.accept(None);
                 return true;
             }

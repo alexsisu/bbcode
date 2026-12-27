@@ -37,10 +37,10 @@ fn draws_every_state(w: u16, h: u16) {
     for menu in std::iter::once(None).chain((0..MENUS.len()).map(|m| Some((m, 0)))) {
         for cmd in CMDS {
             for focus in [Pane::Editor, Pane::Output, Pane::Watches, Pane::Navigator] {
-                a.show_navigator = focus == Pane::Navigator;
                 for zoomed in [false, true] {
                     a.overlay = None;
                     if let Some(c) = cmd { a.run(*c) }
+                    (a.show_navigator, a.show_watches) = (focus == Pane::Navigator, focus != Pane::Editor);
                     if let Some((m, i)) = menu { a.show_menu(m, i) }
                     (a.focus, a.zoomed) = (focus, zoomed);
                     screen(&mut a);
@@ -59,7 +59,9 @@ fn draws_large() { draws_every_state(200, 50) }
 
 #[test]
 fn shows_all_panes() {
-    let s = screen(&mut app(80, 24));
+    let mut a = app(80, 24);
+    a.run(Cmd::ToggleWatches);
+    let s = screen(&mut a);
     for want in ["File", "Help", "NONAME.PY", "Watches", "Output", "F10 Menu", "[■]"] {
         assert!(s.contains(want), "{want} missing:\n{s}");
     }
@@ -490,7 +492,7 @@ fn debug_step_watch_and_input() {
     r.paused_at(2);
     r.side_shows("b = 3");
     r.side_shows("►add :2");
-    ctrl(&mut r.a, 'w');
+    ctrl(&mut r.a, 'u');
     typed(&mut r.a, "a * 100 + b\n");
     r.side_shows("a * 100 + b = 203");
     assert!(screen(&mut r.a).contains("Call stack"));
@@ -511,7 +513,7 @@ fn debug_breakpoints_and_run_to_cursor() {
     let Some(mut r) = debug("for i in range(3):\n    y = i * 2\n    print(y)\nprint('end')\n") else { return };
     r.a.files.doc_mut().buffer.goto_line(2);
     key(&mut r.a, KeyCode::F(9));
-    key(&mut r.a, KeyCode::F(5)); // a plain run stops at breakpoints
+    r.a.run(Cmd::Debug);
     r.paused_at(2);
     r.side_shows("i = 0");
     key(&mut r.a, KeyCode::F(5));
@@ -552,13 +554,13 @@ fn debug_pause_exit_code_and_stop_kills() {
     let Some(mut r) = debug("import sys\nsys.exit(4)\n") else { return };
     r.a.run(Cmd::StepInto);
     r.paused_at(1);
-    key(&mut r.a, KeyCode::F(5));
+    r.a.run(Cmd::Debug);
     r.ends();
     assert!(r.a.message.as_ref().unwrap().contains("exit code 4"), "{:?}", r.a.message);
 
     let Some(mut r) = debug("import os, time\nprint('pid', os.getpid(), flush=True)\nn = 0\nwhile True:\n    n += 1\n    time.sleep(0.01)\n") else { return };
     r.a.files.doc_mut().buffer.toggle_breakpoint(2);
-    key(&mut r.a, KeyCode::F(5));
+    r.a.run(Cmd::Debug);
     r.paused_at(3);
     let out = r.shows("pid ");
     let pid: i32 = out.split("pid ").nth(1).unwrap().split_whitespace().next().unwrap().parse().unwrap();
@@ -683,7 +685,6 @@ fn navigator_browses_and_opens() {
     let y = s.lines().position(|l| l.contains("main.py")).unwrap() as u16;
     mouse(&mut r.a, DOWN, 5, y);
     assert_eq!(r.a.files.doc().name(), "main.py");
-    ctrl(&mut r.a, 't'); // focuses, then hides
     ctrl(&mut r.a, 't');
     assert!(!r.a.show_navigator && r.a.focus == Pane::Editor);
 }
@@ -734,7 +735,8 @@ fn completes_words_without_getting_in_the_way() {
     key(&mut r.a, KeyCode::End);
     typed(&mut r.a, "s");
     r.offers("customer_name");
-    key(&mut r.a, KeyCode::Enter); // not chosen, so Enter is just Enter
+    key(&mut r.a, KeyCode::Esc); // not wanted, so Enter is just Enter
+    key(&mut r.a, KeyCode::Enter);
     assert_eq!(r.a.files.doc().buffer.lines()[1..], ["cus", ""]);
     typed(&mut r.a, "# cus");
     assert!(r.a.completion.is_none(), "not in comments");
@@ -954,7 +956,7 @@ fn debugger_waits_for_open_dialogs() {
     r.a.open_path(&helper);
     r.a.toggle_breakpoint(1);
     r.a.open_path(&prog);
-    key(&mut r.a, KeyCode::F(5));
+    r.a.run(Cmd::Debug);
     r.a.run(Cmd::GotoLine);
     r.until("stop", |a, _| a.session.paused());
     assert_eq!((r.a.files.doc().name().as_str(), title(&r.a)), ("prog.py", "Go to line"));
@@ -975,7 +977,7 @@ fn debugger_waits_for_open_dialogs() {
 fn running_is_noticed_while_printing() {
     let Some(mut r) = debug("x = 1\ny = 2\nwhile True: print('spam')\n") else { return };
     r.a.toggle_breakpoint(1);
-    key(&mut r.a, KeyCode::F(5));
+    r.a.run(Cmd::Debug);
     r.paused_at(2);
     key(&mut r.a, KeyCode::F(5));
     let end = Instant::now() + Duration::from_secs(5);
@@ -991,7 +993,7 @@ fn half_typed_input_stays_with_the_program() {
     for (keys, focus) in [("h", Pane::Output), ("h\n", Pane::Editor)] {
         let Some(mut r) = debug("import time\nprint('go', flush=True)\ntime.sleep(0.4)\nx = 1\n") else { return };
         r.a.toggle_breakpoint(3);
-        key(&mut r.a, KeyCode::F(5));
+        r.a.run(Cmd::Debug);
         r.shows("go");
         for c in keys.chars() { key(&mut r.a, if c == '\n' { KeyCode::Enter } else { KeyCode::Char(c) }) }
         r.until("stop", |a, _| a.session.paused());
@@ -1058,7 +1060,7 @@ fn shuffle(seed: u64) {
     r.a.debugpy = Some("/nowhere".into());
     for p in &paths { r.a.open_path(p); }
 
-    let ctrl_keys = ['d', 's', 'n', 'z', 'y', 'b', 'r', 'f', 'k', 'g', 'a', 'x', 'v', 't', 'w', 'q', ' '];
+    let ctrl_keys = ['d', 's', 'n', 'z', 'y', 'b', 'r', 'f', 'k', 'g', 'a', 'x', 'v', 't', 'w', 'u', 'q', ' '];
     let mut given_up = vec![];
     for step in 0..150 {
         match r.a.form().map(|f| &f.kind) {
@@ -1237,7 +1239,7 @@ fn late_definition_does_not_take_the_keyboard() {
 fn slow_typists_keep_the_keyboard() {
     let Some(mut r) = debug("import time\nprint('go', flush=True)\ntime.sleep(2.1)\nx = 1\n") else { return };
     r.a.toggle_breakpoint(3);
-    key(&mut r.a, KeyCode::F(5));
+    r.a.run(Cmd::Debug);
     r.shows("go");
     typed(&mut r.a, "a");
     r.until("stop", |a, _| a.session.paused());
@@ -1268,7 +1270,7 @@ fn watches_run_once_per_stop() {
     r.a.run(Cmd::AddWatch);
     typed(&mut r.a, "xs.pop()\n");
     r.a.toggle_breakpoint(1);
-    key(&mut r.a, KeyCode::F(5));
+    r.a.run(Cmd::Debug);
     r.a.run(Cmd::GotoLine);
     r.side_shows("xs.pop() = 3");
     key(&mut r.a, KeyCode::Esc);
@@ -1353,4 +1355,74 @@ time.sleep(4)
     r.ends();
     std::thread::sleep(Duration::from_millis(2000)); // longer than the child would need
     assert!(!r.dir.path().join("survived").exists());
+}
+
+// ---- keys and panes ----
+
+#[test]
+fn enter_accepts_a_suggestion_but_not_after_a_whole_word() {
+    let line = |r: &Run| r.a.files.doc().buffer.lines()[0].clone();
+    let mut r = Run::idle("");
+    r.a.services = vec![Box::new(Silent)];
+    let offer = |r: &mut Run, labels: &[&str]| {
+        let items = labels.iter().map(|l| Item { label: l.to_string(), kind: "function".into() }).collect();
+        r.a.message(Msg::Answer { id: r.a.requests, rank: 0, answer: Answer::Items(items) });
+    };
+    typed(&mut r.a, "math.sqr");
+    offer(&mut r, &["sqrt"]);
+    key(&mut r.a, KeyCode::Enter);
+    assert_eq!((line(&r).as_str(), r.a.files.doc().buffer.lines().len()), ("math.sqrt", 1));
+    key(&mut r.a, KeyCode::Enter);
+    assert_eq!(r.a.files.doc().buffer.lines().len(), 2, "the next Enter ends the line");
+    for (keys, last) in [(vec![KeyCode::Enter], ""), (vec![KeyCode::Down, KeyCode::Enter], "printer")] {
+        ctrl(&mut r.a, 'a');
+        typed(&mut r.a, "print");
+        offer(&mut r, &["print", "printer"]);
+        for k in keys { key(&mut r.a, k); }
+        assert_eq!(r.a.files.doc().buffer.lines().last().unwrap(), last);
+    }
+}
+
+#[test]
+fn side_panes_are_hidden_until_asked_for() {
+    let mut a = app(120, 30);
+    assert!(a.layout().navigator.is_none() && a.layout().watches.is_none());
+    ctrl(&mut a, 't');
+    assert!(a.layout().navigator.is_some() && a.focus == Pane::Navigator);
+    ctrl(&mut a, 'w');
+    assert!(a.layout().watches.is_some());
+    a.focus = Pane::Editor;
+    ctrl(&mut a, 't'); // whatever has the focus
+    ctrl(&mut a, 'w');
+    assert!(a.layout().navigator.is_none() && a.layout().watches.is_none() && a.focus == Pane::Editor);
+    let mut narrow = app(50, 20);
+    ctrl(&mut narrow, 't');
+    assert!(narrow.focus == Pane::Editor && narrow.message.unwrap().contains("wider"));
+}
+
+#[test]
+fn f5_runs_and_shift_f5_debugs() {
+    let shift_f5 = |r: &mut Run| r.a.event(Event::Key(KeyEvent::new(KeyCode::F(5), KeyModifiers::SHIFT)));
+    let Some(mut r) = debug("x = 1\nprint('done', x)\n") else { return };
+    r.a.toggle_breakpoint(1);
+    key(&mut r.a, KeyCode::F(5));
+    assert!(!r.a.session.debugging() && r.a.message.as_ref().unwrap().contains("Shift+F5"));
+    assert!(r.ends().contains("done 1"));
+    assert!(!r.a.show_watches);
+    shift_f5(&mut r);
+    r.paused_at(2);
+    assert!(r.a.show_watches, "for the variables");
+    key(&mut r.a, KeyCode::F(5)); // continues
+    r.ends();
+    assert!(!r.a.show_watches, "it was only lent");
+    r.a.run(Cmd::ClearBreakpoints);
+    r.a.focus = Pane::Editor;
+    shift_f5(&mut r);
+    r.paused_at(1);
+    ctrl(&mut r.a, 'w');
+    assert!(!r.a.show_watches);
+    ctrl(&mut r.a, 'w');
+    shift_f5(&mut r);
+    r.ends();
+    assert!(r.a.show_watches, "the user opened it");
 }

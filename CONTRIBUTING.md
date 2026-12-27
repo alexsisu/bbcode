@@ -9,9 +9,9 @@ Thank you for looking in. Reports from other computers are as welcome as code.
 3. Go through this list and note what looks or feels wrong:
 
    - [ ] The frames, menu (F10) and colours look right. Try two themes.
-   - [ ] F-keys arrive. Also Shift+F8, Ctrl+F2, Alt+F3, Ctrl+Space.
+   - [ ] F-keys arrive. Also Shift+F5, Shift+F8, Ctrl+F2, Alt+F3, Ctrl+Space.
    - [ ] F5 runs the file, and you can answer its `input()`.
-   - [ ] F9 sets a breakpoint, F5 stops there, F8 steps, variables show.
+   - [ ] F9 sets a breakpoint, Shift+F5 stops there, F8 steps, variables show.
    - [ ] Ctrl+C, Ctrl+V and the mouse work.
    - [ ] Typing a few letters brings suggestions.
    - [ ] After Ctrl+Q the terminal is as it was before.

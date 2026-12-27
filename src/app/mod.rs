@@ -64,6 +64,8 @@ pub struct App {
     pub focus: Pane,
     pub zoomed: bool,
     pub show_watches: bool,
+    /// The pane was opened for debugging, and closes with it.
+    watches_lent: bool,
     pub overlay: Option<Overlay>,
     pub message: Option<String>,
     pub files: Workspace,
@@ -113,7 +115,7 @@ impl App {
             None => Document::untitled(),
         };
         Ok(App {
-            size, theme: Theme::new(settings.theme, truecolor), settings, focus: Pane::Editor, zoomed: false, show_watches: true, overlay: None,
+            size, theme: Theme::new(settings.theme, truecolor), settings, focus: Pane::Editor, zoomed: false, show_watches: false, watches_lent: false, overlay: None,
             message: None, files: Workspace::new(doc),
             tree: Tree::new(root), show_navigator: false, search_files: None, searches: 0, highlight: Highlighter::new()?, clipboard,
             session: Session::default(), debugpy: DEBUGPY.installed(), installing: None, services: vec![], requests: 0, lookup: None,
@@ -197,11 +199,14 @@ impl App {
             }
             Cmd::FindFile => self.pick_file(),
             Cmd::Navigator => {
-                if self.show_navigator && self.focus == Pane::Navigator {
+                self.show_navigator = !self.show_navigator;
+                if self.show_navigator && self.navigator_width() == 0 {
                     self.show_navigator = false;
-                    self.focus = Pane::Editor;
+                    self.message = Some("The files need a wider window".into());
+                }
+                if !self.show_navigator {
+                    self.keep_focus_visible();
                 } else {
-                    self.show_navigator = true;
                     self.focus = Pane::Navigator;
                     self.tree.refresh();
                     if let Some(p) = &self.files.doc().path {
@@ -245,6 +250,7 @@ impl App {
                 self.show_form(f);
             }
             Cmd::Run => self.start_run(),
+            Cmd::Debug => self.start_debug(),
             Cmd::Stop => {
                 let say = self.session.stop();
                 self.message = Some(say.into());
@@ -307,6 +313,7 @@ impl App {
             }
             Cmd::ToggleWatches => {
                 self.show_watches = !self.show_watches;
+                self.watches_lent = false; // the user has decided
                 if self.show_watches && !self.watches_visible() {
                     self.message = Some("Watches need a wider window".into());
                 }
@@ -377,17 +384,19 @@ fn file_name(p: &Path) -> String {
 
 const KEYS: &[&str] = &[
     "F2  Save            F3  Open",
-    "F5  Run/continue    F6  Next pane",
+    "F5  Run/continue    Shift+F5  Debug",
     "F7  Step into       F8  Step over",
-    "Shift+F8  Step out  ^W  Add watch",
+    "Shift+F8  Step out  ^U  Add watch",
     "F4  To cursor       F9  Breakpoint",
-    "F10 Menu            ^Q  Exit",
+    "F6  Next pane       F10 Menu",
+    "^S  Save            ^Q  Exit",
     "",
     "^Z ^Y  Undo, redo   ^X ^C ^V  Clipboard",
     "^F ^L  Find, next   ^K  Replace",
     "^R  Find file       ^B  Open files",
-    "^T  Navigator       ^D  Go to definition",
-    "Tab accepts a suggestion, ^Space asks for some",
+    "^T  Files pane      ^W  Watches pane",
+    "^D  Go to definition",
+    "Enter or Tab accepts a suggestion, Esc does not",
     "^G  Go to line      Shift+arrows  Select",
     "^F2 Stop program    ^E  Go to error",
     "",

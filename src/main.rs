@@ -17,7 +17,6 @@ mod workspace;
 use anyhow::{bail, Result};
 use app::App;
 use clipboard::Clipboard;
-use command::Cmd;
 use msg::Msg;
 use ratatui::{
     backend::CrosstermBackend,
@@ -134,7 +133,7 @@ fn main() -> Result<()> {
 
     app.start_services();
     if file.is_none() {
-        app.run(Cmd::Navigator);
+        app.message = Some("Ctrl+R finds a file, Ctrl+T shows them all".into());
     }
     let guard = TerminalGuard::enter()?;
     let result = catch_unwind(AssertUnwindSafe(|| run(&mut app, tx, rx)));

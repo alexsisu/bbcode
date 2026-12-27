@@ -4,7 +4,7 @@
 
 **The Borland feeling, for Python, in your terminal.**
 
-F5 runs. F8 steps. F10 opens the menu. No setup, no browser, no mouse needed (though it works).
+F5 runs. Shift+F5 debugs. F8 steps. F10 opens the menu. No setup, no browser, no mouse needed (though it works).
 
 ![BBCode paused at a breakpoint, with variables and program output](docs/images/debugger.png)
 
@@ -19,7 +19,7 @@ program's output, and a real debugger.
 ## What it does
 
 - **Run with F5.** Your program gets a real terminal pane, so `input()`, colours and Ctrl+C work.
-- **Debug with F7, F8 and F9.** Breakpoints, watches, variables, call stack, run to cursor.
+- **Debug with Shift+F5, F7, F8 and F9.** Breakpoints, watches, variables, call stack, run to cursor.
 - **Land on the error.** After a crash the cursor is on the line that failed.
 - **Find any file with Ctrl+R**, by typing a few letters of its name. Or browse with Ctrl+T.
 - **Complete as you type**, and jump to definitions with Ctrl+D.
@@ -53,22 +53,26 @@ F1 shows them all. On a Mac you may need fn+F-key.
 
 | Run and debug | | Get around | | Edit | |
 |---|---|---|---|---|---|
-| **F5** | Run / continue | **Ctrl+R** | Find a file | **Ctrl+F** | Find |
-| **F7** / **F8** | Step into / over | **Ctrl+T** | Navigator | **Ctrl+K** | Replace |
-| **F9** | Breakpoint | **Ctrl+B** | Open files | **Tab** | Accept a suggestion |
+| **F5** | Run / continue | **Ctrl+R** | Find a file | **Ctrl+S** / **F2** | Save |
+| **Shift+F5** | Debug | **Ctrl+T** | Show / hide the files | **Ctrl+F** | Find |
+| **F7** / **F8** | Step into / over | **Ctrl+W** | Show / hide the watches | **Ctrl+K** | Replace |
+| **F9** | Breakpoint | **Ctrl+B** | Open files | **Enter** / **Tab** | Accept a suggestion |
 | **F4** | Run to cursor | **Ctrl+D** | Go to definition | **Ctrl+Space** | Suggest |
 | **Ctrl+F2** | Stop | **Ctrl+E** | Go to the error | **Ctrl+Z** / **Ctrl+Y** | Undo / redo |
-| **Ctrl+W** | Add a watch | **F6** | Next pane | **F2** | Save |
+| **Ctrl+U** | Add a watch | **F6** | Next pane | **Esc** | Close the suggestions |
 
 <details>
 <summary>Good to know</summary>
 
-- F5 saves every open file that has a name. With breakpoints set, it runs under the debugger.
+- F5 and Shift+F5 save every open file that has a name. F5 ignores breakpoints; Shift+F5 stops at
+  them or, if there are none, on the first line. While paused, both continue.
+- The watches pane opens by itself while debugging, for the variables.
+- After a whole word, Enter starts a new line even if longer suggestions are shown.
 - Programs start in the script's folder, with the nearest `.venv` or `venv` above it, then
   `$VIRTUAL_ENV`, then `python3` on the PATH.
 - While your program runs in the focused output pane it gets every key except the F-keys,
   Alt+menu letters and Ctrl+Q.
-- Opening and editing a folder never runs anything in it. F5, F7, F8 and F4 do: they start the
+- Opening and editing a folder never runs anything in it. F4, F5, F7 and F8 do: they start the
   project's own Python.
 - In tmux, Ctrl+B is taken: use File > Open files in the menu, or press it twice. Over SSH,
   paste text from other programs with your terminal's own paste key.

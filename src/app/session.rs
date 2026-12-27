@@ -6,9 +6,17 @@ impl App {
         if self.session.paused() {
             return self.step(Resume::Continue, Begin::Run);
         }
-        // Like Turbo Pascal, a plain run stops at breakpoints if there are any.
-        let any = self.files.breakpoints().values().any(|b| !b.is_empty());
-        self.begin(if any { Then::Debug(Begin::Run) } else { Then::Run });
+        self.begin(Then::Run);
+    }
+
+    fn any_breakpoints(&self) -> bool {
+        self.files.breakpoints().values().any(|b| !b.is_empty())
+    }
+
+    /// Stop at the breakpoints or, without any, on the first line.
+    pub(super) fn start_debug(&mut self) {
+        let begin = if self.any_breakpoints() { Begin::Run } else { Begin::Step };
+        self.step(Resume::Continue, begin);
     }
 
     /// Run or debug the file on screen. The only way to start a program: whatever was saved or
@@ -52,7 +60,12 @@ impl App {
             self.focus = Pane::Output;
         }
         match self.session.run(&path, self.output_size(), self.tx.clone()) {
-            Ok(()) => self.focus = Pane::Output, // so input() just works
+            Ok(()) => {
+                self.focus = Pane::Output; // so input() just works
+                if self.any_breakpoints() {
+                    self.message = Some("Running without breakpoints; Shift+F5 stops at them".into());
+                }
+            }
             Err(e) => self.fail(e),
         }
     }

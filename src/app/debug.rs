@@ -36,6 +36,8 @@ impl App {
                 self.message = Some("Starting the debugger...".into());
                 self.watches.iter_mut().for_each(|w| w.1.clear());
                 (self.side_row, self.side_scroll) = (0, 0);
+                self.watches_lent |= !self.show_watches;
+                self.show_watches = true; // it has the variables
                 if begin == Begin::Run {
                     self.focus = Pane::Output;
                 }
@@ -123,7 +125,10 @@ impl App {
                 }
             }
             Effect::Message(m) => self.message = Some(m),
-            Effect::Failed(why) => self.message = Some(format!("The debugger could not start: {why}")),
+            Effect::Failed(why) => {
+                self.return_watches();
+                self.message = Some(format!("The debugger could not start: {why}"));
+            }
         }
     }
 
@@ -166,6 +171,7 @@ impl App {
     pub(super) fn end_debugging(&mut self) {
         self.later = None;
         let Some(d) = self.session.end_debugging() else { return };
+        self.return_watches();
         // If stepping has led to this file, come back. If the user went here, stay.
         let led = self.led_to.take() == Some(self.files.doc().id);
         if led && self.files.doc().path.as_ref() != Some(&d.script) {
@@ -174,6 +180,13 @@ impl App {
             } else {
                 self.return_to(&d.script);
             }
+        }
+    }
+
+    fn return_watches(&mut self) {
+        if std::mem::take(&mut self.watches_lent) {
+            self.show_watches = false;
+            self.keep_focus_visible();
         }
     }
 
@@ -203,7 +216,7 @@ impl App {
             rows.push(head("Watches"));
         }
         if self.watches.is_empty() {
-            rows.push((Side::Nothing, false, " Ctrl+W adds one".into()));
+            rows.push((Side::Nothing, false, " Ctrl+U adds one".into()));
         }
         for (i, (e, v)) in self.watches.iter().enumerate() {
             rows.push((Side::Watch(i), false, if v.is_empty() { format!(" {e}") } else { format!(" {e} = {v}") }));

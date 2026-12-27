@@ -136,6 +136,7 @@ impl App {
                         self.watches.push((expr, String::new()));
                     }
                     self.show_watches = true;
+                    self.watches_lent = false;
                 }
             }
             FormKind::GetDebugpy(begin) => {
