@@ -3,18 +3,19 @@ use ratatui::style::{Color, Modifier, Style};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThemeName {
-    Terminal, Commander, Borland, TurboModern, Spaceduck, NightOwl, Woolly, Helsing, SolarizedDark, SolarizedLight,
+    Jellybeans, Terminal, Commander, Borland, TurboModern, Spaceduck, NightOwl, Woolly, Helsing, SolarizedDark, SolarizedLight,
 }
 
 impl ThemeName {
-    pub const ALL: [ThemeName; 10] = [
-        Self::Terminal, Self::Commander, Self::Borland, Self::TurboModern, Self::SolarizedDark, Self::SolarizedLight,
+    pub const ALL: [ThemeName; 11] = [
+        Self::Jellybeans, Self::Terminal, Self::Commander, Self::Borland, Self::TurboModern, Self::SolarizedDark, Self::SolarizedLight,
         Self::Spaceduck, Self::NightOwl, Self::Woolly, Self::Helsing,
     ];
 
     /// The name in the settings file, and the one shown.
     fn names(self) -> (&'static str, &'static str) {
         match self {
+            Self::Jellybeans => ("jellybeans", "Jellybeans"),
             Self::Terminal => ("terminal", "Terminal colors"),
             Self::Commander => ("mc", "Midnight Commander"),
             Self::Borland => ("borland", "Borland blue"),
@@ -43,6 +44,12 @@ struct Palette {
 }
 
 // Colours are taken from the published themes; see "Themes" in the README for credits.
+/// As Vim shows it with 256 colours.
+const JELLYBEANS: Palette = Palette {
+    bg: 0x121212, fg: 0xD7D7D7, dim: 0x5F5F5F, comment: 0x808080, keyword: 0x8787AF, function: 0xFFD787,
+    string: 0x87AF5F, number: 0xD75F5F, select: 0x3A3A3A, panel: 0x121212, bar: 0x3A3A3A, raised: 0x262626,
+    accent: 0xFFD787, red: 0x870000,
+};
 const TURBO_MODERN: Palette = Palette {
     bg: 0x252B36, fg: 0xECEFF4, dim: 0x8492A6, comment: 0x8492A6, keyword: 0xFFFFFF, function: 0xFFD75F,
     string: 0x88C0D0, number: 0xE5F6FF, select: 0x2E4A7F, panel: 0x232838, bar: 0x4C566A, raised: 0x3B4252,
@@ -90,7 +97,10 @@ pub struct Theme {
     pub text: Style,
     pub gutter: Style,
     pub keyword: Style,
+    pub import: Style,
+    pub constant: Style,
     pub function: Style,
+    pub call: Style,
     pub comment: Style,
     pub string: Style,
     pub number: Style,
@@ -157,6 +167,7 @@ fn on(fg: Color, bg: Color) -> Style {
 impl Theme {
     pub fn new(name: ThemeName, truecolor: bool) -> Self {
         match name {
+            ThemeName::Jellybeans => Self::jellybeans(truecolor),
             ThemeName::Terminal => Self::terminal(truecolor),
             ThemeName::Commander => Self::commander(truecolor),
             ThemeName::Borland => Self::borland(truecolor),
@@ -174,6 +185,13 @@ impl Theme {
         Self::new(name, self.truecolor)
     }
 
+    /// The default. Unlike the others it leaves ordinary calls alone, and slants nothing.
+    fn jellybeans(truecolor: bool) -> Self {
+        let t = Self::modern(ThemeName::Jellybeans, JELLYBEANS, truecolor);
+        let import = if truecolor { Color::from_u32(0x87AFD7) } else { nearest(0x87AFD7) };
+        Theme { import: t.text.fg(import), constant: t.function, call: t.text, comment: t.comment.remove_modifier(Modifier::ITALIC), ..t }
+    }
+
     /// Turbo Pascal: yellow on bright blue.
     fn borland(truecolor: bool) -> Self {
         let c = |i| dos(i, truecolor);
@@ -182,7 +200,8 @@ impl Theme {
         let frame = |fg, bg| Frame { idle: on(fg, bg), active: on(white, bg), mark: on(lime, bg) };
         Theme {
             name: ThemeName::Borland,
-            text: on(yellow, blue), gutter: on(gray, blue), keyword: on(white, blue), function: on(yellow, blue), comment: on(gray, blue),
+            text: on(yellow, blue), gutter: on(gray, blue), keyword: on(white, blue), import: on(white, blue), constant: on(white, blue),
+            function: on(yellow, blue), call: on(yellow, blue), comment: on(gray, blue),
             string: on(aqua, blue), number: on(lime, blue), selection: on(blue, gray),
             exec: on(black, cyan), alert: on(white, red), editor: frame(gray, blue),
             side: on(black, cyan), side_frame: frame(black, cyan),
@@ -204,7 +223,8 @@ impl Theme {
         let frame = |bg| Frame { idle: on(gray, bg), active: on(white, bg), mark: on(green, bg) };
         Theme {
             name: ThemeName::Commander,
-            text: on(gray, blue), gutter: on(aqua, blue), keyword: on(yellow, blue), function: on(white, blue),
+            text: on(gray, blue), gutter: on(aqua, blue), keyword: on(yellow, blue), import: on(yellow, blue), constant: on(yellow, blue),
+            function: on(white, blue), call: on(white, blue),
             comment: on(sand, blue), string: on(green, blue), number: on(aqua, blue), selection: on(black, cyan),
             exec: on(black, cyan), alert: on(white, red), editor: frame(blue),
             side: on(gray, blue), side_frame: frame(blue), output: on(gray, black), output_frame: frame(black),
@@ -223,9 +243,10 @@ impl Theme {
         let (bold, dim, reverse) =
             (plain.add_modifier(Modifier::BOLD), plain.add_modifier(Modifier::DIM), plain.add_modifier(Modifier::REVERSED));
         let frame = Frame { idle: dim, active: bold, mark: fg(Color::Green) };
+        let keyword = fg(Color::Blue).add_modifier(Modifier::BOLD);
         Theme {
             name: ThemeName::Terminal,
-            text: plain, gutter: dim, keyword: fg(Color::Blue).add_modifier(Modifier::BOLD), function: fg(Color::Cyan), comment: dim,
+            text: plain, gutter: dim, keyword, import: keyword, constant: keyword, function: fg(Color::Cyan), call: fg(Color::Cyan), comment: dim,
             string: fg(Color::Green), number: fg(Color::Magenta), selection: reverse,
             exec: on(Color::Black, Color::Cyan), alert: on(Color::White, Color::Red), editor: frame,
             side: plain, side_frame: frame, output: plain, output_frame: frame,
@@ -247,7 +268,8 @@ impl Theme {
         let ink = if light(p.accent) { c(0x101010) } else { c(0xFFFFFF) };
         Theme {
             name,
-            text: on(fg, bg), gutter: on(dim, bg), keyword: on(c(p.keyword), bg), function: on(c(p.function), bg),
+            text: on(fg, bg), gutter: on(dim, bg), keyword: on(c(p.keyword), bg), import: on(c(p.keyword), bg), constant: on(c(p.keyword), bg),
+            function: on(c(p.function), bg), call: on(c(p.function), bg),
             comment: on(c(p.comment), bg).add_modifier(Modifier::ITALIC),
             string: on(c(p.string), bg), number: on(c(p.number), bg), selection: on(fg, select),
             exec: on(ink, accent), alert: on(c(0xFFFFFF), c(p.red)), editor: frame(bg),
@@ -283,7 +305,8 @@ fn text_stands_out() {
     for name in ThemeName::ALL.into_iter().filter(|n| *n != ThemeName::Terminal) {
         let t = Theme::new(name, true);
         for (role, s) in [
-            ("text", t.text), ("gutter", t.gutter), ("keyword", t.keyword), ("function", t.function),
+            ("text", t.text), ("gutter", t.gutter), ("keyword", t.keyword), ("import", t.import), ("constant", t.constant),
+            ("function", t.function), ("call", t.call),
             ("comment", t.comment), ("string", t.string), ("number", t.number), ("selection", t.selection),
             ("exec", t.exec), ("alert", t.alert), ("side", t.side), ("output", t.output), ("bar", t.bar),
             ("bar_key", t.bar_key), ("dialog", t.dialog), ("hotkey", t.hotkey), ("picked", t.picked),

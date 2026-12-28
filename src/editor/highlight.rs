@@ -4,7 +4,13 @@ use std::ops::Range;
 use tree_sitter::{InputEdit, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind { Plain, Keyword, Function, Comment, String, Number }
+pub enum Kind {
+    Plain, Keyword, Comment, String, Number,
+    /// The keywords of an import; `None`, `True` and `False`.
+    Import, Constant,
+    /// A function where it is defined, or a built-in one; any other that is called.
+    Function, Call,
+}
 
 pub struct Highlighter {
     parser: Parser,
@@ -32,8 +38,9 @@ impl Highlighter {
             "comment" => Kind::Comment,
             "string" | "escape" => Kind::String,
             "number" => Kind::Number,
-            "function" => Kind::Function,
-            "constant" if n.ends_with("builtin") => Kind::Keyword, // None, True, False
+            "function" if n.ends_with("builtin") => Kind::Function,
+            "function" => Kind::Call, // unless it turns out to be the definition
+            "constant" if n.ends_with("builtin") => Kind::Constant,
             _ => Kind::Plain,
         }).collect();
         Ok(Highlighter { parser, query, kinds })
@@ -66,6 +73,12 @@ impl Highlighter {
             if kind == Kind::Plain && !c.node.is_named() && c.node.kind().starts_with(|c: char| c.is_ascii_alphabetic()) {
                 kind = Kind::Keyword;
             }
+            let parent = c.node.parent().map_or("", |p| p.kind());
+            kind = match kind {
+                Kind::Keyword if parent.contains("import") => Kind::Import,
+                Kind::Call if !matches!(parent, "call" | "attribute") => Kind::Function,
+                k => k,
+            };
             found.push((c.node.range(), m.pattern_index, kind));
         }
         // Paint outer nodes first, and for one node the most specific (last) pattern last.
@@ -131,15 +144,30 @@ mod tests {
         assert_eq!(kind(0, "def"), Kind::Keyword);
         assert_eq!(kind(0, "f("), Kind::Function);
         assert_eq!(kind(0, "# hi"), Kind::Comment);
-        for w in ["return", "None", "if", "not", "in", "else"] {
+        for w in ["return", "if", "not", "in", "else"] {
             assert_eq!(kind(1, w), Kind::Keyword, "{w}");
         }
+        assert_eq!(kind(1, "None"), Kind::Constant);
         assert_eq!(kind(1, "é"), Kind::String);
         assert_eq!(kind(1, "42"), Kind::Number);
         assert_eq!(kind(3, "two"), Kind::String);
         assert_eq!((kind(4, "x"), kind(4, "z")), (Kind::Plain, Kind::String));
         h.update(&mut c, &b, 3..4); // starts inside the triple-quoted string
         assert_eq!(c.kind(3, 0), Kind::String);
+    }
+
+    #[test]
+    fn tells_imports_and_calls_apart() {
+        let b = Buffer::new("from a import b as c\nimport d\nprint(d.size(), f(1))\n@wraps\ndef g(): pass");
+        let mut h = Highlighter::new().unwrap();
+        let mut c = Colors::default();
+        h.update(&mut c, &b, 0..5);
+        let kind = |line: usize, s: &str| c.kind(line, b.lines()[line].find(s).unwrap());
+        for (line, w) in [(0, "from"), (0, "import"), (0, "as"), (1, "import")] {
+            assert_eq!(kind(line, w), Kind::Import, "{w}");
+        }
+        assert_eq!((kind(2, "print"), kind(2, "size"), kind(2, "f(1")), (Kind::Function, Kind::Plain, Kind::Call));
+        assert_eq!((kind(3, "wraps"), kind(4, "g"), kind(4, "def")), (Kind::Function, Kind::Function, Kind::Keyword));
     }
 
     #[test]

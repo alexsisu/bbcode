@@ -614,7 +614,7 @@ fn theme_picker_previews_and_cancels() {
     typed(&mut a, "solarized l");
     assert_eq!(a.theme.name, ThemeName::SolarizedLight);
     key(&mut a, KeyCode::Esc);
-    assert_eq!(a.theme.name, ThemeName::Terminal);
+    assert_eq!(a.theme.name, ThemeName::Jellybeans);
     a.run(Cmd::PickTheme);
     typed(&mut a, "borland\n");
     assert!(a.theme.name == ThemeName::Borland && a.picker().is_none());

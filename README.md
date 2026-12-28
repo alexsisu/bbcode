@@ -92,12 +92,12 @@ F1 shows the main ones, the menus the rest. On a Mac you may need fn+F-key.
 
 ## Themes
 
-Ten of them, under Options > Theme. The default uses your terminal's own colours. Yes, the blue one
-is there.
+Eleven of them, under Options > Theme. The default is Jellybeans; "Terminal colors" uses your
+terminal's own. Yes, the blue one is there.
 
 ![Six of the themes](docs/images/themes.png)
 
-Colours come, with thanks, from Turbo Pascal Modern (ionis), Spaceduck (pineapplegiant), Night Owl
+Colours come, with thanks, from Jellybeans (NanoTech), Turbo Pascal Modern (ionis), Spaceduck (pineapplegiant), Night Owl
 (Sarah Drasner) and Night Owlish (batpigandme), Woolly Pro (DiamondBar9), Helsing (Caffeinated
 Minds) and Solarized (Ethan Schoonover).
 

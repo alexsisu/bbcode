@@ -54,7 +54,7 @@ impl Settings {
             .filter(|(k, v)| k.starts_with("service.") && !v.is_empty())
             .map(|(_, v)| v)
             .collect();
-        Settings { file, services, theme: theme.unwrap_or(ThemeName::Terminal) }
+        Settings { file, services, theme: theme.unwrap_or(ThemeName::Jellybeans) }
     }
 
     /// Write the current values, leaving every other line of the file alone.
@@ -83,7 +83,7 @@ fn settings_keep_other_lines() {
     let d = tempfile::tempdir().unwrap();
     let f = d.path().join("bbcode/config.toml");
     let mut s = Settings::from_file(Some(f.clone()));
-    assert_eq!(s.theme, ThemeName::Terminal);
+    assert_eq!(s.theme, ThemeName::Jellybeans);
     s.theme = ThemeName::Commander;
     s.save().unwrap();
     fs::write(&f, "# mine\ntheme = \"mc\" # nice\nfuture = 1\nservice.x = \"my tool\"\n").unwrap();
