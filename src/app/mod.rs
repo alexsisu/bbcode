@@ -220,6 +220,7 @@ impl App {
             Cmd::Open => self.open_form(),
             Cmd::Save => self.save(None),
             Cmd::SaveAs => self.save_as_form(None),
+            Cmd::Reload => self.ask_reload(),
             Cmd::Undo => {
                 if !buf.undo() {
                     self.message = Some("Nothing to undo".into());
@@ -408,7 +409,8 @@ const KEYS: &[&str] = &[
     "^Q  Exit            Alt+F3  Close",
     "^Z ^Y  Undo, redo   ^X ^C ^V  Clipboard",
     "^F ^L  Find, next   ^K  Replace",
-    "^R  Find file       ^B  Open files",
+    "^P  Find file       ^B  Open files",
+    "^R  Reload the file from disk",
     "^T  Files pane      ^W  Watches pane",
     "^D  Definition      ^Space  Suggest",
     "Enter or Tab accepts a suggestion, Esc does not",

@@ -3,7 +3,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cmd {
-    New, Open, Save, SaveAs, Close, Exit,
+    New, Open, Save, SaveAs, Reload, Close, Exit,
     Undo, Redo, Cut, Copy, Paste, SelectAll,
     Find, FindNext, Replace, GotoLine,
     Run, Debug, Stop, UserScreen, GotoError,
@@ -41,7 +41,7 @@ impl Cmd {
                 'q' => Exit, 's' => Save, 'n' => New, 'o' => Open,
                 ' ' => Complete, 'd' => Definition,
                 'z' => Undo, 'y' => Redo, 'x' => Cut, 'c' => Copy, 'v' => Paste, 'a' => SelectAll,
-                'f' => Find, 'l' => FindNext, 'k' => Replace, 'r' | 'p' => FindFile, 't' => Navigator, 'g' => GotoLine, 'e' => GotoError, 'b' => OpenFiles, 'w' => ToggleWatches, 'u' => AddWatch,
+                'f' => Find, 'l' => FindNext, 'k' => Replace, 'p' => FindFile, 'r' => Reload, 't' => Navigator, 'g' => GotoLine, 'e' => GotoError, 'b' => OpenFiles, 'w' => ToggleWatches, 'u' => AddWatch,
                 _ => return None,
             },
             // Only some terminals can tell this from Ctrl+R; there, Cmd+Shift+R may arrive too.
@@ -74,10 +74,11 @@ pub const MENUS: &[Menu] = &[
     Menu { title: "File", items: &[
         item("&New", "Ctrl+N", Cmd::New),
         item("&Open...", "F3", Cmd::Open),
-        item("F&ind file...", "Ctrl+R", Cmd::FindFile),
+        item("F&ind file...", "Ctrl+P", Cmd::FindFile),
         item("Open &files...", "Ctrl+B", Cmd::OpenFiles),
         item("&Save", "F2", Cmd::Save),
         item("Save &as...", "", Cmd::SaveAs),
+        item("&Reload", "Ctrl+R", Cmd::Reload),
         item("&Close", "Alt+F3", Cmd::Close),
         SEP,
         item("E&xit", "Ctrl+Q", Cmd::Exit),

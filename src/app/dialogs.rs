@@ -29,6 +29,8 @@ pub enum FormKind {
     /// Save over a file that exists (`Some`) or that changed on disk (`None`).
     Overwrite(u64, Option<PathBuf>, Option<Then>),
     Unsaved(u64, Then),
+    /// Read the file again, giving up the unsaved changes.
+    Reload(u64),
     StopAndExit,
     Watch,
     /// Offer to download the debugger, then begin.
@@ -79,7 +81,7 @@ impl App {
     /// A dialog button was pressed. The dialog is closed unless put back.
     pub(super) fn submit(&mut self, mut f: Form, button: usize) {
         self.message = None;
-        if let FormKind::SaveAs(id, _) | FormKind::Overwrite(id, ..) | FormKind::Unsaved(id, _) = f.kind {
+        if let FormKind::SaveAs(id, _) | FormKind::Overwrite(id, ..) | FormKind::Unsaved(id, _) | FormKind::Reload(id) = f.kind {
             if !self.bring(id) {
                 self.message = Some("That file is not open any more".into());
                 return;
@@ -126,6 +128,7 @@ impl App {
                 self.guard(Then::Exit(given_up));
             }
             FormKind::Unsaved(_, then) => self.proceed(then),
+            FormKind::Reload(_) => self.reload(),
             FormKind::Watch => {
                 let expr = f.text(0).trim().to_string();
                 if !expr.is_empty() {

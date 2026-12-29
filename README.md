@@ -21,7 +21,7 @@ program's output, and a real debugger.
 - **Run with F5.** Your program gets a real terminal pane, so `input()`, colours and Ctrl+C work.
 - **Debug with Shift+F5, F7, F8 and F9.** Breakpoints, watches, variables, call stack, run to cursor.
 - **Land on the error.** After a crash the cursor is on the line that failed.
-- **Find any file with Ctrl+R**, by typing a few letters of its name. Or browse with Ctrl+T.
+- **Find any file with Ctrl+P**, by typing a few letters of its name. Or browse with Ctrl+T.
 - **Complete as you type**, and jump to definitions with Ctrl+D.
 - **Pick up your `.venv`** without being told.
 - **Keep your work safe.** A failed save does not cost you the old text, and if BBCode crashes or is
@@ -54,13 +54,14 @@ F1 shows the main ones, the menus the rest. On a Mac you may need fn+F-key.
 
 | Run and debug | | Get around | | Edit | |
 |---|---|---|---|---|---|
-| **F5** | Run / continue | **Ctrl+R** | Find a file | **Ctrl+S** / **F2** | Save |
+| **F5** | Run / continue | **Ctrl+P** | Find a file | **Ctrl+S** / **F2** | Save |
 | **Shift+F5** | Debug | **Ctrl+T** | Show / hide the files | **Ctrl+F** | Find |
 | **F7** / **F8** | Step into / over | **Ctrl+W** | Show / hide the watches | **Ctrl+K** | Replace |
 | **F9** | Breakpoint | **Ctrl+B** | Open files | **Enter** / **Tab** | Accept a suggestion |
 | **F4** | Run to cursor | **Ctrl+D** | Go to definition | **Ctrl+Space** | Suggest |
 | **Ctrl+F2** | Stop | **Ctrl+E** | Go to the error | **Ctrl+Z** / **Ctrl+Y** | Undo / redo |
 | **Ctrl+U** | Add a watch | **F6** | Next pane | **Esc** | Close the suggestions |
+| | | | | **Ctrl+R** | Reload the file |
 
 <details>
 <summary>Good to know</summary>
@@ -72,6 +73,8 @@ F1 shows the main ones, the menus the rest. On a Mac you may need fn+F-key.
 - Enter starts a new line, even with suggestions shown, on `import` lines, after a word that is
   already known, and after a name you are inventing (after `def`, `class`, `as` or `for`). A new name
   that begins like a known one is completed: press Esc first. Tab always accepts.
+- Editing the same file in another program too? Ctrl+R loads its version, and asks first if you have
+  unsaved changes here. Running a file or switching to it does the same if you have none.
 - In text files and docstrings, suggestions come only when you ask with Ctrl+Space.
 - Programs start in the script's folder, with the nearest `.venv` or `venv` above it, then
   `$VIRTUAL_ENV`, then `python3` on the PATH.

@@ -140,6 +140,14 @@ impl Buffer {
         self.coalesce = false;
     }
 
+    /// This is a newer text of the same file: keep the user's place and breakpoints.
+    pub fn take_over(&mut self, old: &Buffer) {
+        self.revision = old.revision + 1; // so nothing takes it for the old text
+        let line = old.cursor.line.min(self.lines.len() - 1);
+        self.jump(pos(line, byte_at(&self.lines[line], col_of(old.line(), old.cursor.col))));
+        self.set_breakpoints(old.breakpoints.clone());
+    }
+
     pub fn breakpoints(&self) -> &BTreeSet<usize> { &self.breakpoints }
     pub fn set_breakpoints(&mut self, lines: BTreeSet<usize>) {
         if lines.is_empty() {

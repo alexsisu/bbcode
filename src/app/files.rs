@@ -90,6 +90,34 @@ impl App {
         true
     }
 
+    /// The user wants what is in the file now. Asks first if that loses unsaved changes.
+    pub(super) fn ask_reload(&mut self) {
+        let doc = self.files.doc();
+        let name = doc.name();
+        if !doc.path.as_deref().is_some_and(Path::exists) {
+            self.message = Some(format!("{name} is not on disk; F2 saves it"));
+        } else if doc.buffer.modified() {
+            let mut f = Form::new(FormKind::Reload(doc.id), "Reload?", &["Reload", "Cancel"]);
+            f.body = vec![format!("Your unsaved changes in {name} will be lost.")];
+            f.focus = 1; // the safe choice
+            self.show_form(f);
+        } else if doc.disk() == Disk::Same {
+            self.message = Some(format!("{name} has not changed on disk"));
+        } else {
+            self.reload();
+        }
+    }
+
+    pub(super) fn reload(&mut self) {
+        match self.files.reread() {
+            Ok(()) => {
+                self.follow = true;
+                self.message = Some(format!("Reloaded {}", self.files.doc().name()));
+            }
+            Err(e) => self.fail(e),
+        }
+    }
+
     pub(super) fn refresh_tree(&mut self) {
         if self.show_navigator {
             self.tree.refresh();

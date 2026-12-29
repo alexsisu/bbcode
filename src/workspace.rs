@@ -1,7 +1,7 @@
 //! The open files: which one is active, what would be lost, and the breakpoints in them.
 //! Nothing else can switch files, so nothing can switch them unnoticed.
 use crate::editor::document::{Disk, Document};
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use std::{
     collections::{BTreeMap, BTreeSet},
     os::unix::fs::MetadataExt,
@@ -106,16 +106,26 @@ impl Workspace {
     /// Says whether it did.
     pub fn reload(&mut self) -> Result<bool> {
         let doc = &self.active;
-        let Some(path) = doc.path.as_deref().filter(|_| !doc.buffer.modified() && doc.disk() == Disk::Changed) else {
+        if doc.buffer.modified() || doc.disk() != Disk::Changed {
             return Ok(false);
-        };
+        }
+        self.reread().map(|_| true)
+    }
+
+    /// Read the active file again, whatever that loses. The user's place in it stays.
+    pub fn reread(&mut self) -> Result<()> {
+        let doc = &self.active;
+        let path = doc.path.as_deref().context("the file has no name yet")?;
         let mut new = Document::open(path)?;
-        new.buffer.goto_line(doc.buffer.cursor.line + 1);
-        new.buffer.set_breakpoints(doc.buffer.breakpoints().clone());
+        if !path.exists() {
+            bail!("{} was deleted by another program", doc.name());
+        }
+        new.buffer.take_over(&doc.buffer);
+        new.scroll = doc.scroll;
         new.id = doc.id; // still the same file to whoever refers to it
         new.started_from = u64::MAX; // but not the text the program was started from
         self.active = new;
-        Ok(true)
+        Ok(())
     }
 
     /// Save the active file under a new name.

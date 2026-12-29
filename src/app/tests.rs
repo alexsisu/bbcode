@@ -1663,3 +1663,43 @@ fn a_debugger_that_stops_reading_is_given_up() {
         if let Ok(m) = r.rx.recv_timeout(Duration::from_millis(50)) { r.a.message(m) }
     }
 }
+
+#[test]
+fn ctrl_r_loads_what_another_program_wrote() {
+    let mut r = Run::idle("one\ntwo = 2\nthree\n");
+    let p = r.dir.path().join("prog.py");
+    let text = |r: &Run| r.a.files.doc().buffer.text();
+    ctrl(&mut r.a, 'r');
+    assert!(r.a.message.as_ref().unwrap().contains("has not changed"));
+
+    // Nothing to lose: no question, and the place and breakpoint stay.
+    r.a.toggle_breakpoint(1);
+    r.a.files.doc_mut().buffer.jump(pos(1, 3));
+    r.a.error_mark = Some((0, r.a.files.doc().buffer.revision()));
+    std::fs::write(&p, "ONE\ntwo = 22\n").unwrap();
+    ctrl(&mut r.a, 'r');
+    let buf = &r.a.files.doc().buffer;
+    assert_eq!((buf.text().as_str(), buf.cursor), ("ONE\ntwo = 22\n", pos(1, 3)));
+    assert!(buf.breakpoints().contains(&1) && !buf.modified() && r.a.error_line().is_none());
+
+    // Unsaved changes: Enter is the safe answer.
+    typed(&mut r.a, "x");
+    std::fs::write(&p, "é").unwrap();
+    let mine = text(&r);
+    ctrl(&mut r.a, 'r');
+    assert!(screen(&mut r.a).contains("unsaved changes in prog.py will be lost"));
+    key(&mut r.a, KeyCode::Enter);
+    assert!(text(&r) == mine && !r.a.covered());
+    ctrl(&mut r.a, 'r');
+    key(&mut r.a, KeyCode::Char('r'));
+    assert_eq!((text(&r).as_str(), r.a.files.doc().buffer.cursor), ("é", pos(0, 2)));
+
+    // Deleted meanwhile, also while the question is open: the text stays.
+    typed(&mut r.a, "y");
+    ctrl(&mut r.a, 'r');
+    std::fs::remove_file(&p).unwrap();
+    key(&mut r.a, KeyCode::Char('r'));
+    assert_eq!(text(&r), "éy");
+    ctrl(&mut r.a, 'r');
+    assert!(text(&r) == "éy" && r.a.message.as_ref().unwrap().contains("not on disk"));
+}
